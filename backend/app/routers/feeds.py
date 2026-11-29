@@ -81,6 +81,8 @@ async def update_feed(feed_id: int, body: FeedUpdate, session: AsyncSession = De
         feed.title = body.title
     if body.fetch_interval_minutes is not None:
         feed.fetch_interval_minutes = body.fetch_interval_minutes
+    if "digest_interval_hours" in body.model_fields_set:
+        feed.digest_interval_hours = body.digest_interval_hours
     await session.commit()
     await session.refresh(feed)
     return FeedOut.model_validate(feed)

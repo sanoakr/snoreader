@@ -20,6 +20,18 @@ export function useCreateFeed() {
   });
 }
 
+export function useUpdateFeed() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: number; patch: { title?: string; digest_interval_hours?: number | null } }) =>
+      api.updateFeed(id, patch),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['feeds'] });
+      qc.invalidateQueries({ queryKey: ['articles'] });
+    },
+  });
+}
+
 export function useDeleteFeed() {
   const qc = useQueryClient();
   return useMutation({

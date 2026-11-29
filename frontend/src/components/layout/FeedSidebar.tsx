@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Spinner } from '../common/Spinner';
-import { useFeeds, useCreateFeed, useDeleteFeed, useRefreshFeed, useImportOpml, useImportArticles, useDedupArticles } from '../../hooks/useFeeds';
+import { useFeeds, useCreateFeed, useDeleteFeed, useUpdateFeed, useRefreshFeed, useImportOpml, useImportArticles, useDedupArticles } from '../../hooks/useFeeds';
 import { useRecommendedCount, useSavedCount, useAiStatus, useExtractFailed, useGenreCounts } from '../../hooks/useArticles';
 import { useTags } from '../../hooks/useTags';
 import { useExcludePatterns, useCreateExcludePattern, useDeleteExcludePattern } from '../../hooks/useExcludePatterns';
@@ -14,6 +14,8 @@ import type { ArticleFilters } from '../../types';
 // 親の未読がこれを超えたらサイドバーで子ジャンルを展開する。
 // 「これだけなら片付けられる」と思える大きさに束を割るための境界
 const GENRE_SPLIT_THRESHOLD = 30;
+// まとめ表示を ON にしたときの窓の長さ（時間）。バックエンドの既定と揃える
+const DIGEST_DEFAULT_HOURS = 6;
 
 interface Props {
   filters: ArticleFilters;
@@ -28,6 +30,7 @@ export function FeedSidebar({ filters, onFilterChange, tagLang, onToggleTagLang,
   const { data: tags } = useTags();
   const createFeed = useCreateFeed();
   const deleteFeed = useDeleteFeed();
+  const updateFeed = useUpdateFeed();
   const refreshFeed = useRefreshFeed();
   const importOpml = useImportOpml();
   const importArticles = useImportArticles();
@@ -450,6 +453,9 @@ export function FeedSidebar({ filters, onFilterChange, tagLang, onToggleTagLang,
                 </span>
               )}
               <span className="truncate flex-1">{feed.title || feed.url}</span>
+              {feed.digest_interval_hours != null && (
+                <span className="shrink-0 text-xs" title={`${feed.digest_interval_hours} 時間ごとのまとめ表示`}>📰</span>
+              )}
               {feed.unread_count > 0 && (
                 <span className="text-xs bg-blue-500 text-white rounded-full px-1.5 py-0.5 min-w-[20px] text-center shrink-0">{feed.unread_count}</span>
               )}
@@ -461,6 +467,15 @@ export function FeedSidebar({ filters, onFilterChange, tagLang, onToggleTagLang,
                 title="Refresh"
               >
                 ↻
+              </button>
+              <button
+                onClick={() => updateFeed.mutate({ id: feed.id, patch: { digest_interval_hours: feed.digest_interval_hours == null ? DIGEST_DEFAULT_HOURS : null } })}
+                className={`p-0.5 ${feed.digest_interval_hours != null ? 'text-blue-500' : 'text-gray-400 hover:text-blue-500'}`}
+                title={feed.digest_interval_hours != null
+                  ? `まとめ表示: ON（${feed.digest_interval_hours} 時間ごと）。クリックで OFF`
+                  : `まとめ表示: OFF。クリックで ${DIGEST_DEFAULT_HOURS} 時間ごとのまとめにする`}
+              >
+                📰
               </button>
               <button
                 onClick={() => { if (confirm(`Delete "${feed.title || feed.url}"?`)) deleteFeed.mutate(feed.id); }}

@@ -744,6 +744,12 @@ async def extract_article_content(
     if not article:
         raise HTTPException(status_code=404, detail="Article not found")
 
+    from app.services.feed_digest import DIGEST_GUID_PREFIX
+
+    # まとめ記事の url はサイトの入口。取り直すとリストが入口の本文に置き換わって戻せない
+    if article.guid.startswith(DIGEST_GUID_PREFIX):
+        raise HTTPException(status_code=409, detail="Digest articles cannot be re-extracted")
+
     from app.services.content_extractor import extract_content
 
     content, _status = await extract_content(article.url)
