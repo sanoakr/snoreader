@@ -12,7 +12,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_upsert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import config
-from app.models import Article, ExcludePattern, Feed
+from app.models import Article, DigestItem, ExcludePattern, Feed
 from app.services.deduplicator import dedup_articles, is_quote_feed, normalize_url, normalized_host
 from app.services.url_filters import is_excluded
 
@@ -131,6 +131,21 @@ async def fetch_feed(feed: Feed, session: AsyncSession) -> int:
             continue
         if skip_hosts and normalized_host(url) in skip_hosts:
             skipped_subscribed += 1
+            continue
+
+        # まとめ表示フィードは記事を作らず、ステージング表に入れる。まとめ済みの行も
+        # 残るので、(feed_id, guid) が既にあれば再取得しても何も起きない
+        if feed.digest_interval_hours is not None:
+            digest_stmt = sqlite_upsert(DigestItem).values(
+                feed_id=feed.id,
+                guid=guid,
+                url=url,
+                title=entry.get("title", ""),
+                published_at=_parse_date(entry),
+                fetched_at=now,
+            ).on_conflict_do_nothing(index_elements=["feed_id", "guid"])
+            if (await session.execute(digest_stmt)).rowcount > 0:
+                new_count += 1
             continue
 
         stmt = sqlite_upsert(Article).values(
