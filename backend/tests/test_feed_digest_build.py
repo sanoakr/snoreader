@@ -368,3 +368,36 @@ async def test_digests_of_one_feed_survive_dedup(client: AsyncClient) -> None:
         await dedup_articles(session)
 
     assert len(await _articles(feed_id)) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_url",
+    ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,<b>x</b>", "vbscript:x", "//evil.example/x", ""],
+)
+async def test_non_http_urls_are_not_emitted_as_links(client: AsyncClient, bad_url: str) -> None:
+    """フィードのエントリ URL は信用しない。http(s) 以外は href にせず、タイトルだけを平文で出す。"""
+    from app.database import async_session
+    from app.models import DigestItem
+
+    feed_id = await _make_feed()
+    async with async_session() as session:
+        session.add(
+            DigestItem(
+                feed_id=feed_id,
+                guid="bad",
+                url=bad_url,
+                title="suspicious entry",
+                fetched_at=_utc(29, 22).isoformat(),
+            )
+        )
+        await session.commit()
+    await _stage(feed_id, "ok", _utc(29, 22, 5), "fine entry")
+
+    await _build(WINDOW_END)
+
+    (article,) = await _articles(feed_id)
+    assert "suspicious entry" in article.content  # 項目自体は残す
+    assert 'href="https://example.com/ok"' in article.content  # 正常な URL はリンクのまま
+    assert article.content.count("<a ") == 1  # 不正な URL はリンクにしない
+    assert "javascript" not in article.content.lower().replace("&", "")

@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import logging
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,13 +53,31 @@ def _digest_title(feed: Feed, start: datetime, end: datetime, count: int) -> str
     )
 
 
+def _safe_href(url: str) -> str | None:
+    """http(s) の絶対 URL だけを返す。フィード由来の URL は信用しない（javascript: 等を弾く）。"""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme.lower() in ("http", "https") and parts.hostname:
+        return url.strip()
+    return None
+
+
 def _digest_content(items: list[DigestItem]) -> str:
-    rows = "\n".join(
-        f'<li><a href="{html.escape(i.url, quote=True)}" target="_blank" '
-        f'rel="noopener noreferrer">{html.escape(i.title or i.url)}</a></li>'
-        for i in items
-    )
-    return f"<ul>\n{rows}\n</ul>"
+    rows: list[str] = []
+    for i in items:
+        label = html.escape(i.title or i.url)
+        href = _safe_href(i.url)
+        if href is None:
+            # リンクにできない URL でも、まとめに入ったことが分かるよう項目は残す
+            rows.append(f"<li>{label}</li>")
+            continue
+        rows.append(
+            f'<li><a href="{html.escape(href, quote=True)}" target="_blank" '
+            f'rel="noopener noreferrer">{label}</a></li>'
+        )
+    return "<ul>\n" + "\n".join(rows) + "\n</ul>"
 
 
 async def _unique_guid(session: AsyncSession, feed_id: int, base: str) -> str:
