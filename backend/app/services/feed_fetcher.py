@@ -214,6 +214,16 @@ async def fetch_all_feeds() -> None:
             logger.exception("Failed to cluster same-story articles")
             await session.rollback()
 
+    # まとめ表示フィードの窓をまとめ記事にする。失敗しても取得サイクルは成功扱いにする
+    async with async_session() as session:
+        try:
+            from app.services.feed_digest import build_digests
+
+            await build_digests(session, datetime.now(timezone.utc))
+        except Exception:
+            logger.exception("Failed to build feed digests")
+            await session.rollback()
+
     async with async_session() as session:
         await cleanup_old_articles(session)
 

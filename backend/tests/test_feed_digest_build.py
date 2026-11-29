@@ -1,0 +1,370 @@
+"""まとめ記事の生成（feed_digest.build_digests）のテスト。
+
+窓は JST の 0 時起点で並べ、各エントリの fetched_at で振り分ける。終わった窓だけを
+1 件の記事にまとめ、まとめた行には digest_article_id を付けて残す。
+"""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
+UTC = timezone.utc
+
+
+def _utc(day: int, hour: int, minute: int = 0, month: int = 11) -> datetime:
+    return datetime(2026, month, day, hour, minute, tzinfo=UTC)
+
+
+@pytest_asyncio.fixture
+async def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
+    db_path = tmp_path / "test.db"
+    monkeypatch.setenv("SNOREADER_DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
+
+    from app import config as config_module
+
+    config_module.settings = config_module.Settings()  # type: ignore[assignment]
+
+    from app import database as database_module
+
+    importlib.reload(database_module)
+
+    from app import main as main_module
+
+    importlib.reload(main_module)
+
+    async with main_module.lifespan(main_module.app):
+        transport = ASGITransport(app=main_module.app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            yield ac
+
+    await database_module.engine.dispose()
+
+
+async def _make_feed(digest_hours: int | None = 6, title: str = "Incident Monitor") -> int:
+    from app.database import async_session
+    from app.models import Feed
+
+    async with async_session() as session:
+        feed = Feed(
+            url="https://example.com/feed",
+            title=title,
+            site_url="https://example.com",
+            digest_interval_hours=digest_hours,
+        )
+        session.add(feed)
+        await session.commit()
+        return feed.id
+
+
+async def _stage(feed_id: int, name: str, fetched_at: datetime, title: str | None = None) -> None:
+    from app.database import async_session
+    from app.models import DigestItem
+
+    async with async_session() as session:
+        session.add(
+            DigestItem(
+                feed_id=feed_id,
+                guid=name,
+                url=f"https://example.com/{name}",
+                title=title or f"title {name}",
+                # 日付だけのフィード（全件が同じ午前 0 時）を再現する
+                published_at="2026-11-28T15:00:00+00:00",
+                fetched_at=fetched_at.isoformat(),
+            )
+        )
+        await session.commit()
+
+
+async def _build(now: datetime) -> int:
+    from app.database import async_session
+    from app.services.feed_digest import build_digests
+
+    async with async_session() as session:
+        return await build_digests(session, now)
+
+
+async def _articles(feed_id: int):
+    from sqlalchemy import select
+
+    from app.database import async_session
+    from app.models import Article
+
+    async with async_session() as session:
+        return (
+            await session.execute(
+                select(Article).where(Article.feed_id == feed_id).order_by(Article.id)
+            )
+        ).scalars().all()
+
+
+# --- window_bounds -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "fetched_at,hours,start,end",
+    [
+        # JST 11/30 06:30 -> JST 06:00-12:00
+        (_utc(29, 21, 30), 6, _utc(29, 21), _utc(30, 3)),
+        # JST 11/29 23:59 -> JST 18:00-24:00
+        (_utc(29, 14, 59), 6, _utc(29, 9), _utc(29, 15)),
+        # 24 時間窓は JST の暦日（JST 11/30 05:00 -> 11/30 の 1 日）
+        (_utc(29, 20), 24, _utc(29, 15), _utc(30, 15)),
+        # ちょうど境界は次の窓に入る（窓は [start, end)）
+        (_utc(29, 21), 6, _utc(29, 21), _utc(30, 3)),
+    ],
+)
+def test_window_bounds_aligned_to_jst(fetched_at, hours, start, end) -> None:
+    from app.services.feed_digest import window_bounds
+
+    assert window_bounds(fetched_at, hours) == (start, end)
+
+
+# --- build_digests -------------------------------------------------------
+
+# JST 11/30 06:00-12:00 の窓 = UTC 11/29 21:00 - 11/30 03:00
+WINDOW_START = _utc(29, 21)
+WINDOW_END = _utc(30, 3)
+
+
+@pytest.mark.asyncio
+async def test_open_window_is_not_digested(client: AsyncClient) -> None:
+    from sqlalchemy import select
+
+    from app.database import async_session
+    from app.models import DigestItem
+
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22, 10))
+
+    # now は窓の途中（JST 07:30）
+    assert await _build(_utc(29, 22, 30)) == 0
+
+    assert await _articles(feed_id) == []
+    async with async_session() as session:
+        item = (await session.execute(select(DigestItem))).scalars().one()
+    assert item.digest_article_id is None
+
+
+@pytest.mark.asyncio
+async def test_closed_window_becomes_one_article_with_linked_titles(client: AsyncClient) -> None:
+    from sqlalchemy import select
+
+    from app.database import async_session
+    from app.models import DigestItem
+
+    feed_id = await _make_feed()
+    await _stage(feed_id, "c", _utc(29, 23, 30), "third")
+    await _stage(feed_id, "a", _utc(29, 22, 10), "first")
+    await _stage(feed_id, "b", _utc(29, 22, 20), "second")
+
+    assert await _build(WINDOW_END) == 1
+
+    (article,) = await _articles(feed_id)
+    assert article.guid == f"digest:{feed_id}:{WINDOW_START.isoformat()}"
+    assert "Incident Monitor" in article.title
+    assert "3件" in article.title
+    assert "11/30" in article.title and "06:00" in article.title and "12:00" in article.title
+    assert article.published_at == WINDOW_END.isoformat()
+    # 窓ごとに別 URL（重複排除で同じフィードのまとめ同士が消されないように）
+    assert article.url == f"https://example.com?digest={WINDOW_START.isoformat()}"
+    # fetched_at 順に並ぶ
+    content = article.content
+    assert content.index("first") < content.index("second") < content.index("third")
+    for name in "abc":
+        assert f'<a href="https://example.com/{name}"' in content
+    assert 'target="_blank"' in content and 'rel="noopener noreferrer"' in content
+    # 検索で引けるよう summary にタイトルを平文で入れる
+    assert "first" in article.summary and "third" in article.summary
+
+    async with async_session() as session:
+        items = (await session.execute(select(DigestItem))).scalars().all()
+    assert {i.digest_article_id for i in items} == {article.id}
+
+
+@pytest.mark.asyncio
+async def test_html_in_titles_is_escaped(client: AsyncClient) -> None:
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22), "<script>x</script> & more")
+
+    await _build(WINDOW_END)
+
+    (article,) = await _articles(feed_id)
+    assert "<script>" not in article.content
+    assert "&lt;script&gt;x&lt;/script&gt; &amp; more" in article.content
+
+
+@pytest.mark.asyncio
+async def test_windows_split_by_fetched_at_not_published_at(client: AsyncClient) -> None:
+    feed_id = await _make_feed()
+    # published_at は 4 件とも同じ。fetched_at だけが 2 つの窓に分かれる
+    await _stage(feed_id, "a", _utc(29, 22))
+    await _stage(feed_id, "b", _utc(29, 22, 30))
+    await _stage(feed_id, "c", _utc(30, 3, 30))
+    await _stage(feed_id, "d", _utc(30, 4))
+
+    assert await _build(_utc(30, 9, 30)) == 2
+
+    articles = await _articles(feed_id)
+    assert len(articles) == 2
+    assert [a.content.count("<a href") for a in articles] == [2, 2]
+
+
+@pytest.mark.asyncio
+async def test_empty_window_creates_nothing_and_rerun_is_idempotent(client: AsyncClient) -> None:
+    feed_id = await _make_feed()
+    assert await _build(WINDOW_END) == 0  # 空の窓は何も作らない
+
+    await _stage(feed_id, "a", _utc(29, 22))
+    assert await _build(WINDOW_END) == 1
+    assert await _build(WINDOW_END) == 0
+    assert len(await _articles(feed_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_straggler_gets_suffixed_digest(client: AsyncClient) -> None:
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22))
+    await _build(WINDOW_END)
+    (first,) = await _articles(feed_id)
+    first_content = first.content
+
+    # 窓が閉じたあとに、その窓の fetched_at を持つエントリが遅れて入った
+    await _stage(feed_id, "late", _utc(29, 22, 50), "late one")
+    assert await _build(WINDOW_END) == 1
+
+    articles = await _articles(feed_id)
+    assert len(articles) == 2
+    assert articles[1].guid == f"{first.guid}:2"
+    assert "late one" in articles[1].content
+    # 最初のまとめは書き換えない
+    assert articles[0].content == first_content
+
+
+@pytest.mark.asyncio
+async def test_feed_switched_off_still_folds_staged_items(client: AsyncClient) -> None:
+    feed_id = await _make_feed(digest_hours=None)
+    await _stage(feed_id, "a", _utc(29, 22))
+
+    # 設定を切ったあとでも、ステージング済みのエントリは既定の 6 時間窓でまとめる
+    assert await _build(WINDOW_END) == 1
+    assert len(await _articles(feed_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_digest_article_is_invisible_to_llm_phases(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """まとめ記事を LLM 系の 4 フェーズ（抽出・要約・タグ・質問候補）が拾わないこと。"""
+    from app.database import async_session
+    from app.models import Article
+    from app.services import background_processor as bp
+
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22), "digest member")
+    await _build(WINDOW_END)
+    (digest,) = await _articles(feed_id)
+
+    # 対照: 各フェーズが実際に動いて拾う通常記事を 1 件ずつ置く（動いていない空振りと区別する）
+    async with async_session() as session:
+        session.add_all(
+            [
+                Article(feed_id=feed_id, guid="p0", url="https://example.com/p0",
+                        title="ctl-p0", summary="short"),
+                Article(feed_id=feed_id, guid="p1", url="https://example.com/p1",
+                        title="ctl-p1", summary="s", content="<p>body</p>"),
+                Article(feed_id=feed_id, guid="p2", url="https://example.com/p2",
+                        title="ctl-p2", summary="s", content="<p>body</p>",
+                        ai_summary="・x", chat_suggestions="[]"),
+                Article(feed_id=feed_id, guid="p3", url="https://example.com/p3",
+                        title="ctl-p3", summary="s", content="<p>body</p>",
+                        ai_summary="・x", tag_suggestions="[]"),
+            ]
+        )
+        await session.commit()
+
+    monkeypatch.setattr(bp, "_llm_skip_until", {})
+    monkeypatch.setattr(bp, "_extract_skip_until", {})
+    monkeypatch.setattr(bp, "_phase1_in_flight", [])
+
+    seen: dict[str, list[str]] = {"p0": [], "p1": [], "p2": [], "p3": []}
+
+    async def _extract(url: str):
+        seen["p0"].append(url)
+        return None, "error"
+
+    async def _summarize(title, text, **kwargs):
+        # Phase 1 は lane="bulk"、Phase 2 は lane="reserved"
+        seen["p1" if kwargs.get("lane") == "bulk" else "p2"].append(title)
+        return "", []
+
+    async def _questions(title, text, **kwargs):
+        seen["p3"].append(title)
+        return []
+
+    monkeypatch.setattr("app.services.content_extractor.extract_content", _extract)
+    monkeypatch.setattr("app.ai.processor.summarize_and_tag", _summarize)
+    monkeypatch.setattr("app.ai.question_suggester.suggest_questions", _questions)
+
+    for phase in (bp._extract_one, bp._process_phase1_one, bp._process_phase2_one,
+                  bp._process_phase3_one):
+        await phase()
+
+    # 各フェーズが対照記事は拾った（空振りではない）
+    assert seen["p0"] == ["https://example.com/p0"]
+    assert seen["p1"] == ["ctl-p1"]
+    assert seen["p2"] == ["ctl-p2"]
+    assert seen["p3"] == ["ctl-p3"]
+    # まとめ記事の URL・タイトルはどのフェーズにも渡っていない
+    everything = [x for xs in seen.values() for x in xs]
+    assert digest.url not in everything
+    assert digest.title not in everything
+
+
+@pytest.mark.asyncio
+async def test_fetch_all_feeds_survives_digest_failure(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import feed_fetcher
+
+    calls: list[str] = []
+
+    async def _boom(session, now):
+        calls.append("called")
+        raise RuntimeError("digest broke")
+
+    monkeypatch.setattr("app.services.feed_digest.build_digests", _boom)
+
+    # まとめの失敗で取得サイクル全体を落とさない
+    await feed_fetcher.fetch_all_feeds()
+    assert calls == ["called"]
+
+
+@pytest.mark.asyncio
+async def test_digests_of_one_feed_survive_dedup(client: AsyncClient) -> None:
+    """重複排除は normalized_url が同じ記事を 1 件に畳んで残りを削除する。
+
+    まとめ記事の url がフィード共通だと、窓の違うまとめ同士が「重複」とみなされて
+    消える。窓ごとに別の URL（?digest=<窓の開始>）を持たせて、それを防ぐ。
+    """
+    from app.database import async_session
+    from app.services.deduplicator import dedup_articles
+
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22))
+    await _stage(feed_id, "b", _utc(30, 3, 30))
+    assert await _build(_utc(30, 9, 30)) == 2
+    first, second = await _articles(feed_id)
+    assert first.url != second.url
+    assert first.normalized_url != second.normalized_url
+
+    async with async_session() as session:
+        await dedup_articles(session)
+
+    assert len(await _articles(feed_id)) == 2
