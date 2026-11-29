@@ -26,6 +26,18 @@ export function createFeed(url: string): Promise<Feed> {
   });
 }
 
+/** digest_interval_hours は省略 = 変更しない、null = まとめ表示を止める */
+export function updateFeed(
+  id: number,
+  patch: { title?: string; digest_interval_hours?: number | null },
+): Promise<Feed> {
+  return fetchJSON(`${BASE}/feeds/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
 export function deleteFeed(id: number): Promise<void> {
   return fetchJSON(`${BASE}/feeds/${id}`, { method: 'DELETE' });
 }

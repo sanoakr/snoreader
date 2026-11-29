@@ -6,6 +6,8 @@ export interface Feed {
   description: string | null;
   favicon_url: string | null;
   fetch_interval_minutes: number;
+  /** まとめ表示の窓の長さ（時間）。null = まとめなし */
+  digest_interval_hours: number | null;
   last_fetched_at: string | null;
   error_count: number;
   created_at: string;
