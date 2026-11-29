@@ -134,3 +134,15 @@ one table.
 - `POST /articles/{id}/extract` returns 409 for a digest article (guid prefix `digest:`)
   and the reader hides the button: re-extracting replaced the list with the site's front
   page.
+
+## Revision 3 (2026-11-30, found on production after v0.18.0)
+
+Digest items bypass `dedup_articles`. JP Incident Monitor lists 1,729 entries but only
+1,579 distinct URLs (98 URLs shared by several guids); before digest mode dedup deleted
+the extras every cycle. On the first fetch after enabling, 157 items were staged and 148
+of them already existed as articles, so the first digest would have been a wall of old
+duplicates. `build_digests` now applies the dedup rule itself: an item whose normalized
+URL already exists as an article, was listed in an earlier digest of that feed, or repeats
+within the window is marked `digest_article_id = 0` (duplicate, not shown) and not listed;
+a window with only duplicates creates no digest. Trade-off (same as dedup's): a genuinely
+new update published on an already-seen URL is not listed.

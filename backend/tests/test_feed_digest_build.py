@@ -494,3 +494,106 @@ async def test_extract_endpoint_refuses_a_digest_article(
     assert res.status_code == 409
     (after,) = await _articles(feed_id)
     assert after.content == before
+
+
+# --- URL の重複（本番のインシデント監視は 1,729 件中 98 の URL を複数エントリが共有する） ---
+
+
+async def _stage_url(feed_id: int, guid: str, url: str, fetched_at: datetime, title: str) -> None:
+    from app.database import async_session
+    from app.models import DigestItem
+
+    async with async_session() as session:
+        session.add(
+            DigestItem(feed_id=feed_id, guid=guid, url=url, title=title,
+                       fetched_at=fetched_at.isoformat())
+        )
+        await session.commit()
+
+
+async def _digest_marks(feed_id: int) -> dict[str, int | None]:
+    from sqlalchemy import select
+
+    from app.database import async_session
+    from app.models import DigestItem
+
+    async with async_session() as session:
+        rows = (
+            await session.execute(select(DigestItem).where(DigestItem.feed_id == feed_id))
+        ).scalars().all()
+    return {r.guid: r.digest_article_id for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_item_whose_url_already_exists_as_an_article_is_not_listed(
+    client: AsyncClient,
+) -> None:
+    """記事として既にある URL は、まとめに載せない（重複排除を通らないので、ここで落とす）。"""
+    from app.database import async_session
+    from app.models import Article
+    from app.services.deduplicator import normalize_url
+
+    feed_id = await _make_feed()
+    seen_url = "https://news.example/story?utm_source=x"
+    async with async_session() as session:
+        session.add(
+            Article(
+                feed_id=feed_id, guid="old", url=seen_url, normalized_url=normalize_url(seen_url),
+                title="already read", is_read=True,
+            )
+        )
+        await session.commit()
+    await _stage_url(feed_id, "dup", "https://news.example/story", _utc(29, 22), "dup entry")
+    await _stage_url(feed_id, "new", "https://news.example/other", _utc(29, 22, 5), "new entry")
+
+    assert await _build(WINDOW_END) == 1
+
+    digest = [a for a in await _articles(feed_id) if a.guid.startswith("digest:")]
+    assert len(digest) == 1
+    assert "new entry" in digest[0].content and "dup entry" not in digest[0].content
+    assert "1件" in digest[0].title
+    marks = await _digest_marks(feed_id)
+    assert marks["new"] == digest[0].id
+    assert marks["dup"] == 0  # 重複として処理済み（もう取り込み直さない）
+
+
+@pytest.mark.asyncio
+async def test_same_url_repeated_within_a_window_is_listed_once(client: AsyncClient) -> None:
+    feed_id = await _make_feed()
+    await _stage_url(feed_id, "g1", "https://x.example/p", _utc(29, 22), "first")
+    await _stage_url(feed_id, "g2", "https://x.example/p/", _utc(29, 22, 5), "second")
+
+    assert await _build(WINDOW_END) == 1
+
+    (digest,) = await _articles(feed_id)
+    assert digest.content.count("<a ") == 1 and "first" in digest.content
+    assert "1件" in digest.title
+    marks = await _digest_marks(feed_id)
+    assert marks["g1"] == digest.id and marks["g2"] == 0
+
+
+@pytest.mark.asyncio
+async def test_url_already_folded_into_an_earlier_digest_is_not_listed_again(
+    client: AsyncClient,
+) -> None:
+    feed_id = await _make_feed()
+    await _stage_url(feed_id, "g1", "https://x.example/p", _utc(29, 22), "first")
+    assert await _build(WINDOW_END) == 1
+
+    # 次の窓に、同じ URL の別 guid のエントリが来た
+    await _stage_url(feed_id, "g2", "https://x.example/p", _utc(30, 4), "again")
+    assert await _build(_utc(30, 9, 30)) == 0  # 重複しかない窓はまとめを作らない
+
+    assert len(await _articles(feed_id)) == 1
+    assert (await _digest_marks(feed_id))["g2"] == 0
+
+
+@pytest.mark.asyncio
+async def test_duplicate_mark_is_final_and_not_refolded(client: AsyncClient) -> None:
+    feed_id = await _make_feed()
+    await _stage_url(feed_id, "g1", "https://x.example/p", _utc(29, 22), "first")
+    await _stage_url(feed_id, "g2", "https://x.example/p", _utc(29, 22, 5), "second")
+    await _build(WINDOW_END)
+
+    assert await _build(WINDOW_END) == 0
+    assert len(await _articles(feed_id)) == 1
