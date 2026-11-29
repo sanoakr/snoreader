@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, field_validator
 
 
 # --- Tag ---
@@ -39,9 +39,22 @@ class FeedCreate(BaseModel):
     url: HttpUrl
 
 
+# まとめ表示の窓の長さ。窓は JST の 0 時起点で並べるので、24 を割り切れる値だけ許す
+_ALLOWED_DIGEST_HOURS = frozenset({1, 2, 3, 4, 6, 8, 12, 24})
+
+
 class FeedUpdate(BaseModel):
     title: str | None = None
     fetch_interval_minutes: int | None = None
+    # 省略 = 変更しない、null = まとめ表示を止める（router は model_fields_set で区別する）
+    digest_interval_hours: int | None = None
+
+    @field_validator("digest_interval_hours")
+    @classmethod
+    def _check_digest_hours(cls, v: int | None) -> int | None:
+        if v is not None and v not in _ALLOWED_DIGEST_HOURS:
+            raise ValueError(f"digest_interval_hours must be one of {sorted(_ALLOWED_DIGEST_HOURS)}")
+        return v
 
 
 class FeedOut(BaseModel):
@@ -52,6 +65,7 @@ class FeedOut(BaseModel):
     description: str | None
     favicon_url: str | None
     fetch_interval_minutes: int
+    digest_interval_hours: int | None = None
     last_fetched_at: str | None
     error_count: int
     created_at: str

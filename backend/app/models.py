@@ -24,6 +24,8 @@ class Feed(Base):
     description: Mapped[str | None] = mapped_column(Text)
     favicon_url: Mapped[str | None] = mapped_column(String)
     fetch_interval_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    # まとめ表示の窓の長さ（時間）。NULL = まとめなし。1 日を割り切れる値のみ（schemas で検証）
+    digest_interval_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_fetched_at: Mapped[str | None] = mapped_column(String)
     error_count: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(Text)
@@ -31,6 +33,29 @@ class Feed(Base):
     updated_at: Mapped[str] = mapped_column(String, default=_utcnow, onupdate=_utcnow)
 
     articles: Mapped[list["Article"]] = relationship(back_populates="feed", cascade="all, delete-orphan")
+
+
+class DigestItem(Base):
+    """まとめ表示フィードの 1 エントリ。articles には入れず、ここに置く。
+
+    主キー (feed_id, guid) は、まとめ済みになったあとも残す。これが「一度まとめた
+    ものは二度と出さない」の実体で、毎時の再取得で同じエントリが記事として復活
+    しないようにする（取り込み側が (feed_id, guid) の存在で弾く）。
+    digest_article_id が NULL = まだどのまとめにも入っていない。
+    """
+
+    __tablename__ = "digest_items"
+
+    feed_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("feeds.id", ondelete="CASCADE"), primary_key=True
+    )
+    guid: Mapped[str] = mapped_column(String, primary_key=True)
+    url: Mapped[str] = mapped_column(String, nullable=False)
+    title: Mapped[str] = mapped_column(String, nullable=False, default="")
+    published_at: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 窓の判定に使う（published_at は日付だけのフィードがあり、窓を分けられない）
+    fetched_at: Mapped[str] = mapped_column(String, nullable=False)
+    digest_article_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class Article(Base):

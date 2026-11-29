@@ -112,6 +112,12 @@ async def lifespan(app: FastAPI):
             text("CREATE INDEX IF NOT EXISTS idx_articles_genre ON articles(genre)")
         )
 
+        # feeds のまとめ表示設定（digest_items は create_all が作る）
+        feed_col_rows = await conn.execute(text("PRAGMA table_info(feeds)"))
+        existing_feed_cols = {row[1] for row in feed_col_rows.fetchall()}
+        if "digest_interval_hours" not in existing_feed_cols:
+            await conn.execute(text("ALTER TABLE feeds ADD COLUMN digest_interval_hours INTEGER"))
+
         # genres の親子階層（create_all は既存テーブルに列を足さない）
         genre_col_rows = await conn.execute(text("PRAGMA table_info(genres)"))
         existing_genre_cols = {row[1] for row in genre_col_rows.fetchall()}
