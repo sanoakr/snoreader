@@ -25,6 +25,9 @@ from app.services.deduplicator import normalize_url
 logger = logging.getLogger(__name__)
 
 JST = timezone(timedelta(hours=9))
+# digest_article_id の値。0 = 重複（既に記事・既出のまとめ・同じ窓内にある URL）なので載せなかった。
+# 印は残す（主キーが再取り込みを止める）が、どのまとめにも入っていない
+DUPLICATE_MARK = 0
 # まとめ記事の guid の接頭辞（まとめ記事かどうかの判定に使う）
 DIGEST_GUID_PREFIX = "digest:"
 # 設定を切ったあとにステージング済みのエントリが残っていたときの窓の長さ
@@ -92,6 +95,36 @@ async def _unique_guid(session: AsyncSession, feed_id: int, base: str) -> str:
     return base if not existing else f"{base}:{existing + 1}"
 
 
+async def _known_article_urls(session: AsyncSession, urls: set[str]) -> set[str]:
+    """normalized_url のうち、既に記事として存在するものを返す（SQLite の変数上限を避けて分割）。"""
+    found: set[str] = set()
+    pool = sorted(urls)
+    for i in range(0, len(pool), 500):
+        chunk = pool[i : i + 500]
+        found.update(
+            (
+                await session.execute(
+                    select(Article.normalized_url).where(Article.normalized_url.in_(chunk))
+                )
+            ).scalars()
+        )
+    return found
+
+
+async def _folded_urls(session: AsyncSession, feed_id: int) -> set[str]:
+    """そのフィードで、既にまとめに載った URL（normalized）。"""
+    rows = (
+        await session.execute(
+            select(DigestItem.url).where(
+                DigestItem.feed_id == feed_id,
+                DigestItem.digest_article_id.is_not(None),
+                DigestItem.digest_article_id != DUPLICATE_MARK,
+            )
+        )
+    ).scalars()
+    return {normalize_url(u) for u in rows}
+
+
 async def build_digests(session: AsyncSession, now: datetime) -> int:
     """終わった窓のエントリをまとめ記事にする。作ったまとめ記事の数を返す。"""
     feeds = {f.id: f for f in (await session.execute(select(Feed))).scalars()}
@@ -114,9 +147,33 @@ async def build_digests(session: AsyncSession, now: datetime) -> int:
             continue  # まだ開いている窓
         groups.setdefault((item.feed_id, start), []).append(item)
 
+    # 重複排除（deduplicator）はステージング中のエントリを通らない。フィードによっては
+    # 同じ URL を別 guid で何度も出す（本番のインシデント監視は 1,729 件中 98 の URL が重複）ので、
+    # ここで落とさないと古い重複がまとめを埋める
+    candidate_urls = {normalize_url(i.url) for items in groups.values() for i in items}
+    existing_articles = await _known_article_urls(session, candidate_urls) if groups else set()
+    folded_by_feed: dict[int, set[str]] = {}
+
     created = 0
-    for (feed_id, start), items in groups.items():
+    for (feed_id, start), items in groups.items():  # fetched_at 順なので早い窓が先に載る
         feed = feeds[feed_id]
+        seen = folded_by_feed.setdefault(feed_id, await _folded_urls(session, feed_id))
+        listed: list[DigestItem] = []
+        duplicates: list[DigestItem] = []
+        for item in items:
+            key = normalize_url(item.url)
+            if key in existing_articles or key in seen:
+                duplicates.append(item)
+                continue
+            seen.add(key)
+            listed.append(item)
+
+        if duplicates:
+            await _mark(session, feed_id, duplicates, DUPLICATE_MARK)
+        if not listed:
+            await session.commit()
+            continue
+
         hours = feed.digest_interval_hours or DEFAULT_DIGEST_HOURS
         _, end = window_bounds(start, hours)
         guid = await _unique_guid(session, feed_id, f"{DIGEST_GUID_PREFIX}{feed_id}:{start.isoformat()}")
@@ -131,28 +188,29 @@ async def build_digests(session: AsyncSession, now: datetime) -> int:
             guid=guid,
             url=url,
             normalized_url=normalize_url(url),
-            title=_digest_title(feed, start, end, len(items)),
-            summary="\n".join(i.title or i.url for i in items),
-            content=_digest_content(items),
+            title=_digest_title(feed, start, end, len(listed)),
+            summary="\n".join(i.title or i.url for i in listed),
+            content=_digest_content(listed),
             published_at=end.isoformat(),
             fetched_at=now.isoformat(),
             # LLM の各フェーズに拾わせない（Phase 0 は content が NULL、Phase 1 は ai_summary が
             # NULL、Phase 2/3 は tag_suggestions / chat_suggestions が NULL の記事だけを選ぶ）
-            ai_summary=f"{len(items)} 件のまとめ",
+            ai_summary=f"{len(listed)} 件のまとめ",
             tag_suggestions="[]",
             chat_suggestions="[]",
         )
         session.add(article)
         await session.flush()
-        await session.execute(
-            update(DigestItem)
-            .where(
-                DigestItem.feed_id == feed_id,
-                DigestItem.guid.in_([i.guid for i in items]),
-            )
-            .values(digest_article_id=article.id)
-        )
+        await _mark(session, feed_id, listed, article.id)
         await session.commit()
         created += 1
 
     return created
+
+
+async def _mark(session: AsyncSession, feed_id: int, items: list[DigestItem], value: int) -> None:
+    await session.execute(
+        update(DigestItem)
+        .where(DigestItem.feed_id == feed_id, DigestItem.guid.in_([i.guid for i in items]))
+        .values(digest_article_id=value)
+    )
