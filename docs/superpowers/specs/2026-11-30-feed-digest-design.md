@@ -119,3 +119,18 @@ delete would re-index through the FTS triggers. Staging items outside `articles`
 the same behaviour the owner approved (folded items vanish, never reappear, nothing to
 delete by hand) without either cost, and merges "hidden originals" and "tombstones" into
 one table.
+
+## Revision 2 (2026-11-30, after the whole-branch review)
+
+- Each digest article's `url` is derived from its (unique) `guid`:
+  `<site_url or feed url>?digest=<quoted guid>` (`&` when the base already has a query).
+  A per-window url was not enough: `:2` digests and digests of different feeds sharing a
+  `site_url` collided in `normalized_url`, and dedup deleted one of them, leaving its
+  entries marked folded but shown nowhere.
+- `fetch_feed` skips a guid that already exists in the *other* table for that feed
+  (articles when digest is on, `digest_items` when it is off). Without this, switching the
+  mode re-staged items the owner had already read, or resurrected folded items as new
+  unread articles, which broke "a folded item is never shown again".
+- `POST /articles/{id}/extract` returns 409 for a digest article (guid prefix `digest:`)
+  and the reader hides the button: re-extracting replaced the list with the site's front
+  page.

@@ -118,6 +118,17 @@ async def fetch_feed(feed: Feed, session: AsyncSession) -> int:
 
         skip_hosts = await subscribed_hosts(session)
 
+    # 片方の表だけを見ていると、ON/OFF を切り替えた直後に RSS に残っている既存エントリが
+    # もう片方へ入り直し、見た記事の再表示や、まとめ済み記事の未読としての復活が起きる
+    if feed.digest_interval_hours is not None:
+        known_guids = set(
+            (await session.execute(select(Article.guid).where(Article.feed_id == feed.id))).scalars()
+        )
+    else:
+        known_guids = set(
+            (await session.execute(select(DigestItem.guid).where(DigestItem.feed_id == feed.id))).scalars()
+        )
+
     new_count = 0
     skipped_subscribed = 0
     now = datetime.now(timezone.utc).isoformat()
@@ -131,6 +142,9 @@ async def fetch_feed(feed: Feed, session: AsyncSession) -> int:
             continue
         if skip_hosts and normalized_host(url) in skip_hosts:
             skipped_subscribed += 1
+            continue
+
+        if guid in known_guids:
             continue
 
         # まとめ表示フィードは記事を作らず、ステージング表に入れる。まとめ済みの行も

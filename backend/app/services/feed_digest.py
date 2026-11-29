@@ -13,7 +13,7 @@ from __future__ import annotations
 import html
 import logging
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,8 @@ from app.services.deduplicator import normalize_url
 logger = logging.getLogger(__name__)
 
 JST = timezone(timedelta(hours=9))
+# まとめ記事の guid の接頭辞（まとめ記事かどうかの判定に使う）
+DIGEST_GUID_PREFIX = "digest:"
 # 設定を切ったあとにステージング済みのエントリが残っていたときの窓の長さ
 DEFAULT_DIGEST_HOURS = 6
 
@@ -117,10 +119,13 @@ async def build_digests(session: AsyncSession, now: datetime) -> int:
         feed = feeds[feed_id]
         hours = feed.digest_interval_hours or DEFAULT_DIGEST_HOURS
         _, end = window_bounds(start, hours)
-        guid = await _unique_guid(session, feed_id, f"digest:{feed_id}:{start.isoformat()}")
-        # 重複排除は normalized_url が同じ記事を 1 件に畳む。窓ごとに別の URL にして、
-        # 同じフィードのまとめ同士が「重複」として消されないようにする
-        url = f"{feed.site_url or feed.url}?digest={start.isoformat()}"
+        guid = await _unique_guid(session, feed_id, f"{DIGEST_GUID_PREFIX}{feed_id}:{start.isoformat()}")
+        # 重複排除は normalized_url が同じ記事を 1 件に畳んで残りを消す。guid は
+        # (フィード, 窓, 遅れの番号) ごとに一意なので、それを URL に入れる。窓だけだと ':2' の
+        # まとめや、site_url が同じ別フィードのまとめが「重複」として消され、中のエントリは
+        # まとめ済みの印だけ残って二度と表示されなくなる
+        base = feed.site_url or feed.url
+        url = f"{base}{'&' if '?' in base else '?'}digest={quote(guid, safe='')}"
         article = Article(
             feed_id=feed_id,
             guid=guid,

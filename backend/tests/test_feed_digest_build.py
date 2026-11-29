@@ -172,8 +172,8 @@ async def test_closed_window_becomes_one_article_with_linked_titles(client: Asyn
     assert "3件" in article.title
     assert "11/30" in article.title and "06:00" in article.title and "12:00" in article.title
     assert article.published_at == WINDOW_END.isoformat()
-    # 窓ごとに別 URL（重複排除で同じフィードのまとめ同士が消されないように）
-    assert article.url == f"https://example.com?digest={WINDOW_START.isoformat()}"
+    # まとめごとに別 URL（重複排除で同じフィードのまとめ同士が消されないように）
+    assert article.url.startswith("https://example.com?digest=")
     # fetched_at 順に並ぶ
     content = article.content
     assert content.index("first") < content.index("second") < content.index("third")
@@ -401,3 +401,96 @@ async def test_non_http_urls_are_not_emitted_as_links(client: AsyncClient, bad_u
     assert 'href="https://example.com/ok"' in article.content  # 正常な URL はリンクのまま
     assert article.content.count("<a ") == 1  # 不正な URL はリンクにしない
     assert "javascript" not in article.content.lower().replace("&", "")
+
+
+@pytest.mark.asyncio
+async def test_straggler_digest_survives_dedup(client: AsyncClient) -> None:
+    """':2' のまとめも別 URL にする。同じ URL だと重複排除が古い方だけ残して消し、
+    その中のエントリは digest_article_id だけ付いたまま二度と表示されなくなる。"""
+    from app.database import async_session
+    from app.services.deduplicator import dedup_articles
+
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22))
+    await _build(WINDOW_END)
+    await _stage(feed_id, "late", _utc(29, 22, 50))
+    assert await _build(WINDOW_END) == 1
+    first, second = await _articles(feed_id)
+    assert first.url != second.url
+
+    async with async_session() as session:
+        await dedup_articles(session)
+
+    assert len(await _articles(feed_id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_same_window_digests_of_different_feeds_survive_dedup(client: AsyncClient) -> None:
+    """site_url が同じフィード同士でも、同じ窓のまとめが互いに消されない。"""
+    from app.database import async_session
+    from app.models import Feed
+    from app.services.deduplicator import dedup_articles
+
+    feed_a = await _make_feed(title="Feed A")
+    async with async_session() as session:
+        other = Feed(
+            url="https://example.com/other-feed",
+            title="Feed B",
+            site_url="https://example.com",
+            digest_interval_hours=6,
+        )
+        session.add(other)
+        await session.commit()
+        feed_b = other.id
+    await _stage(feed_a, "a", _utc(29, 22))
+    # guid は (feed_id, guid) の主キーなので、別フィードなら同じ名前でも良い
+    await _stage(feed_b, "a", _utc(29, 22))
+    assert await _build(WINDOW_END) == 2
+
+    async with async_session() as session:
+        await dedup_articles(session)
+
+    assert len(await _articles(feed_a)) == 1
+    assert len(await _articles(feed_b)) == 1
+
+
+@pytest.mark.asyncio
+async def test_digest_url_is_valid_when_site_url_has_a_query(client: AsyncClient) -> None:
+    from app.database import async_session
+    from app.models import Feed
+
+    feed_id = await _make_feed()
+    async with async_session() as session:
+        feed = await session.get(Feed, feed_id)
+        feed.site_url = "https://example.com/?p=1"
+        await session.commit()
+    await _stage(feed_id, "a", _utc(29, 22))
+
+    await _build(WINDOW_END)
+
+    (article,) = await _articles(feed_id)
+    assert article.url.count("?") == 1
+    assert article.url.startswith("https://example.com/?p=1&digest=")
+
+
+@pytest.mark.asyncio
+async def test_extract_endpoint_refuses_a_digest_article(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """「本文再取得」はまとめ記事を壊す（url はサイトの入口なので、リストが入口の本文に置き換わる）。"""
+    feed_id = await _make_feed()
+    await _stage(feed_id, "a", _utc(29, 22), "member")
+    await _build(WINDOW_END)
+    (digest,) = await _articles(feed_id)
+    before = digest.content
+
+    async def _no_fetch(url: str):  # pragma: no cover - 呼ばれたら失敗
+        raise AssertionError("extract_content must not be called for a digest")
+
+    monkeypatch.setattr("app.services.content_extractor.extract_content", _no_fetch)
+
+    res = await client.post(f"/api/articles/{digest.id}/extract")
+
+    assert res.status_code == 409
+    (after,) = await _articles(feed_id)
+    assert after.content == before

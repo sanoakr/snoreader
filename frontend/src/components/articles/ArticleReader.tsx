@@ -546,7 +546,8 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
 
         {/* Article content */}
         <div className="flex justify-end mb-2">
-          <button
+          {/* まとめ記事の url はサイトの入口なので、本文を取り直すとリストが壊れる */}
+          {!article.guid.startsWith('digest:') && <button
             onClick={() => extractContent.mutate(article.id, {
               onSuccess: () => { suggestTried.current = false; },
             })}
@@ -557,7 +558,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
             {extractContent.isPending ? (
               <><Spinner size="sm" /><span>取得中...</span></>
             ) : '↺ 本文再取得'}
-          </button>
+          </button>}
         </div>
         {extractContent.isPending ? (
           <div className="flex justify-center py-12">

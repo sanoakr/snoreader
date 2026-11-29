@@ -180,3 +180,55 @@ async def test_exclude_pattern_still_applies_to_digest_feed(
 
     assert await _fetch(feed_id) == 1
     assert await _counts(feed_id) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_enabling_digest_does_not_restage_existing_articles(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ON にした直後、RSS に残っている既存の記事を取り込み直して最初のまとめに混ぜない。"""
+    from app.database import async_session
+    from app.models import Feed
+
+    feed_id = await _make_feed(None)
+    _patch_http(monkeypatch, _rss(["https://example.com/a", "https://example.com/b"]))
+    assert await _fetch(feed_id) == 2
+
+    async with async_session() as session:
+        feed = await session.get(Feed, feed_id)
+        feed.digest_interval_hours = 6
+        await session.commit()
+
+    _patch_http(
+        monkeypatch,
+        _rss(["https://example.com/a", "https://example.com/b", "https://example.com/c"]),
+    )
+    assert await _fetch(feed_id) == 1  # 新しい c だけ
+
+    assert await _counts(feed_id) == (2, 1)
+
+
+@pytest.mark.asyncio
+async def test_disabling_digest_does_not_resurrect_folded_items(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OFF にしても、まとめ済み（や溜め済み）のエントリを個別の未読記事として出し直さない。"""
+    from sqlalchemy import update
+
+    from app.database import async_session
+    from app.models import DigestItem, Feed
+
+    feed_id = await _make_feed(6)
+    _patch_http(monkeypatch, _rss(["https://example.com/a", "https://example.com/b"]))
+    assert await _fetch(feed_id) == 2
+    async with async_session() as session:
+        # a だけまとめ済み、b は溜まったまま
+        await session.execute(
+            update(DigestItem).where(DigestItem.url.endswith("/a")).values(digest_article_id=1)
+        )
+        feed = await session.get(Feed, feed_id)
+        feed.digest_interval_hours = None
+        await session.commit()
+
+    assert await _fetch(feed_id) == 0
+    assert await _counts(feed_id) == (0, 2)
