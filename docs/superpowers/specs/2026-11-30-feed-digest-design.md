@@ -1,12 +1,13 @@
 # Feed digest — design
 
-Date: 2026-11-30. Status: approved by the owner in conversation (short design).
+Date: 2026-11-30. Status: approved by the owner in conversation (short design);
+revised the same day, see "Revision" at the end.
 
 ## Intent
 
 Some feeds publish many small items (JP Incident Monitor 10–47/day, IT連携マップ
 セキュリティ情報 3–9/day). Read one by one they bury everything else. For feeds the
-owner designates, fold each time window's articles into **one article** whose body is a
+owner designates, fold each time window's items into **one article** whose body is a
 list of linked titles, and never show the same item twice.
 
 ## Goals / non-goals / anti-goals
@@ -21,77 +22,100 @@ list of linked titles, and never show the same item twice.
   2026-11-30; SnoReader drops nothing), so a 6-hour window would hold 0–2 items. It stays
   as individual articles. Initial targets: feed 19 (Incident Monitor) and feed 18
   (IT連携マップ).
-- Anti-goal: the same item reappearing after the next hourly fetch (see Tombstones).
+- Anti-goal: the same item reappearing after the next hourly fetch.
+- Anti-goal: spending LLM time (extraction, summary, tags, chat chips) on items that are
+  only ever shown as a title in a list, or on the digest article itself.
 
 ## Approaches considered
 
 1. **Materialised digest article (chosen).** The fetch cycle creates a normal `Article`
-   row. Read/unread, save, search (FTS) and the list/reader UI all work unchanged.
+   row. Read/unread, save, search (FTS) and the list/reader UI work unchanged.
 2. Digest computed at read time as a virtual list item. Rejected: it has no row, so it
    cannot be marked read, saved, found by search, or counted as unread.
 3. LLM-written digest summaries. Rejected: not requested, and it spends local-LLM queue
    time on a list that needs none.
 
+For where the folded items live (within approach 1):
+
+- Insert them as hidden `Article` rows and delete them when folded (first design).
+  Rejected on inspection: `background_processor` does not look at `dismissed_at`, so
+  every hidden item would be content-extracted and LLM-summarised before being deleted,
+  and each insert/delete re-runs the FTS triggers.
+- **Never create them as articles (chosen).** Items of a digest feed go straight into a
+  small staging table; the same rows are the "already folded" record.
+
 ## Design
 
-**Setting.** `feeds.digest_interval_hours INTEGER NULL` (NULL = off; enabling defaults
-it to 6). Added by the manual `ALTER TABLE` migration in `main.py` lifespan. `feeds`
-also records `digest_enabled_at` (ISO string) so only articles fetched after enabling
-are ever digested. Set via the existing feed PATCH endpoint plus a toggle in the feed's
-⚙ tools in the sidebar.
+**Setting.** `feeds.digest_interval_hours INTEGER NULL` (NULL = off; the UI enables it
+with 6). Added by the manual `ALTER TABLE` migration in `main.py` lifespan, exposed in
+`FeedOut`, writable through the existing `PUT /feeds/{id}` (`FeedUpdate`; use
+`model_fields_set` so an explicit `null` disables it). Valid range 1–24; the window
+length must divide 24 so windows tile the day (1, 2, 3, 4, 6, 8, 12, 24). A toggle on
+each feed row in the sidebar (next to ↻ and ×) switches it between off and 6.
+
+**Staging table.** `digest_items(feed_id, guid, url, title, published_at, fetched_at,
+digest_article_id NULL)`, primary key `(feed_id, guid)`, `feed_id` cascades on feed
+delete. `fetch_feed` for a feed with `digest_interval_hours` set inserts each new entry
+here (`ON CONFLICT DO NOTHING`) instead of into `articles`. Because the primary key
+persists after folding (`digest_article_id` is set, the row is kept), the next hourly
+fetch cannot re-ingest a folded item: that is the whole "no duplicate display"
+guarantee. Rows are never purged (≈ 10k/year for Incident Monitor, ~100 bytes each).
+Only items fetched after the feed is switched on are staged, so history is untouched
+and no enable-time bookkeeping is needed. Switching the feed off sends later items back
+to `articles`; unfolded staged items are folded at the next cycle regardless.
 
 **Windows.** Fixed, aligned to JST: with a 6-hour interval the windows are
-00–06, 06–12, 12–18, 18–24. Only *closed* windows are digested. An empty window creates
-nothing. The window is chosen by the article's `published_at`, falling back to
-`fetched_at` when the feed gives no date (same fallback as `article_cleanup`).
+00–06, 06–12, 12–18, 18–24. An item belongs to the window containing its `fetched_at`
+(not `published_at`: Incident Monitor stamps every item of a day with the same midnight
+`published_at`, which would pile a whole day into one window). Only *closed* windows
+(window end ≤ now) are digested; an empty window creates nothing.
 
-**Hide at ingest.** For a digest-enabled feed, `fetch_feed` inserts new articles with
-`dismissed_at` set, so every existing list query (which filters `dismissed_at IS NULL`)
-already hides them. This is what guarantees no duplicate display; items wait at most one
-window.
+**Digest creation** (new `app/services/feed_digest.py`, `build_digests(session, now)`,
+called from `fetch_all_feeds()` after the fetch step and before `cleanup_old_articles`,
+wrapped so a failure never fails the fetch cycle — same pattern as the genre-split
+refresh). For each digest feed and each closed window with unfolded items, in one
+transaction: insert one `Article` on that feed and set `digest_article_id` on those
+items. The article:
 
-**Digest creation** (new `app/services/feed_digest.py`, called from `fetch_all_feeds()`
-after dedup/cluster and before `cleanup_old_articles`, wrapped so a failure never fails
-the fetch cycle, like the genre-split refresh). For each enabled feed and each closed
-window that has pending items:
+- `guid = "digest:<feed_id>:<window_start UTC ISO>"`; when that guid already exists (a
+  straggler committed after its window was digested) append `:2`, `:3`, … — a digest is
+  never edited after creation.
+- `url` = the feed's `site_url`, else the feed URL. `title` = "<feed title>
+  （<M/D> HH:00–HH:00・N件）" in JST. `published_at` = window end (UTC ISO).
+- `content` = HTML `<ul>` of `<li><a href="url" target="_blank" rel="noopener
+  noreferrer">title</a></li>`, ordered by `fetched_at` (both HTML-escaped).
+  `summary` = the plain titles, one per line, so FTS finds them.
+- LLM exclusion without touching the five phase queries: `extract_status = NULL` with
+  `content` set (Phase 0 only takes `content IS NULL`), `ai_summary` pre-filled with a
+  one-line "N 件のまとめ" (Phase 1 needs `ai_summary IS NULL`), `tag_suggestions = "[]"`
+  (Phase 2 needs NULL), `chat_suggestions = "[]"` (Phase 3 needs NULL). Phase 4 only
+  handles Saved articles; saving a digest legitimately gets a reference summary.
 
-- pending = articles of that feed, in the window, `fetched_at >= digest_enabled_at`,
-  not saved, still carrying the ingest-time `dismissed_at`.
-- Insert one `Article` on the same feed: `guid = "digest:<feed_id>:<window_start>"`
-  (so re-running is idempotent via the existing `(feed_id, guid)` unique constraint),
-  `url` = the feed's `site_url` (or feed URL), `title` = "<feed title> (<date> HH:00–HH:00 · N件)",
-  `published_at` = window end, `content` = HTML `<ul>` of `<li><a href>title</a></li>`
-  ordered by published time, `summary` = plain-text titles (so FTS finds them),
-  `extract_status = "skipped"` so Phase 0 does not try to fetch it. Digest articles are
-  excluded from LLM summary/tag/reference phases by the same marker.
-- In the same transaction, write tombstones and delete the pending originals.
-- If a window gets a late straggler after its digest exists, it goes into a new digest
-  for that window with `guid` suffix `:2`, never edits the old one.
-
-**Tombstones.** Deleting an original would let the next hourly fetch re-insert it (the
-feed still lists it; the `ON CONFLICT DO NOTHING` key is gone). New table
-`digested_items(feed_id, guid, digest_article_id, created_at)`, primary key
-`(feed_id, guid)`. `fetch_feed` skips any entry whose `(feed_id, guid)` is a tombstone.
-Rows are never purged (≈ 10k/year for Incident Monitor; far smaller than the cost of a
-resurrected item). Deleting the digest article leaves its tombstones in place on
-purpose: "folded once" is final.
-
-**Protections.** Saved articles are never folded or deleted; they stay as individual
-articles (un-dismissed at digest time if they were hidden at ingest). Digest articles are
-ordinary unsaved articles, so retention cleanup removes them after the retention period
-once read, like any other.
+**Protections.** Saved articles are unaffected: pre-existing articles of the feed are
+never touched, and staged items were never articles. Digest articles are ordinary
+unsaved articles, so retention cleanup removes them once read and past the retention
+period, like any other; their `digest_items` rows stay.
 
 ## Constraints
 
-- Every UPDATE on `articles` re-runs the FTS triggers: update/delete per window in one
-  batch, touch only affected rows.
+- Every UPDATE on `articles` re-runs the FTS triggers; the design inserts one article
+  per window and never updates articles.
 - Follow the lazy-import convention for cross-service calls in routers.
-- LLM calls: none. Tests need no LLM mock.
+- No LLM calls anywhere in this feature; tests need no LLM mock.
+- A window length that does not divide 24 is rejected (HTTP 422) at the API.
 
 ## Left to the builder
 
-- Exact UI wording and where the toggle sits in the feed ⚙ panel.
-- Whether the PATCH accepts `digest_interval_hours` alone or a nested object.
-- Digest title wording in English vs Japanese (Japanese preferred, matching the UI).
+- Exact toggle icon/wording (Japanese preferred, matching the UI).
 - Test layout under `backend/tests/` (suggested: `test_feed_digest.py`).
 - Version: minor bump (v0.18.0), per the project's history for features.
+
+## Revision (2026-11-30)
+
+The approved design hid new items with `dismissed_at` and deleted them when folded,
+with a tombstone table to stop re-ingest. Reading `background_processor.py` showed the
+hidden items would still be extracted and summarised by the LLM, and every insert and
+delete would re-index through the FTS triggers. Staging items outside `articles` gives
+the same behaviour the owner approved (folded items vanish, never reappear, nothing to
+delete by hand) without either cost, and merges "hidden originals" and "tombstones" into
+one table.
