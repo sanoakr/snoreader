@@ -4,8 +4,9 @@ import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ExtractAction
 
 const ARTICLES_LIMIT = 50;
 
-export function useArticles(filters: ArticleFilters, freezeList = false) {
+export function useArticles(filters: ArticleFilters, freezeList = false, enabled = true) {
   return useInfiniteQuery({
+    enabled,
     queryKey: ['articles', filters],
     queryFn: ({ pageParam = 0 }) => api.getArticles(filters, pageParam as number, ARTICLES_LIMIT),
     initialPageParam: 0,

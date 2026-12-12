@@ -106,9 +106,11 @@ interface Props {
   scrollRef?: React.RefObject<HTMLDivElement | null>;
   /** false のとき Space で本文をスクロールしない（見出し表示では Space をページ送りに使う） */
   spaceScroll?: boolean;
+  // PC で親の高さに合わせる（見出し表示の上下分割の下段に置くとき）
+  fillParent?: boolean;
 }
 
-export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef, spaceScroll = true }: Props) {
+export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef, spaceScroll = true, fillParent = false }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const touchStartX = useRef(0);
   const touchStartY = useRef(0);
@@ -360,7 +362,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       data-reader-scroll
-      className="h-screen overflow-y-auto overscroll-contain pt-12 md:pt-0"
+      className={`h-screen ${fillParent ? 'md:h-full' : ''} overflow-y-auto overscroll-contain pt-12 md:pt-0`}
     >
       <article className="relative max-w-3xl mx-auto p-6">
         <header className="mb-6">
