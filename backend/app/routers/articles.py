@@ -20,6 +20,9 @@ _HIGH_COVERAGE_THRESHOLD = 0.2
 # 意味がズレない
 _RECOMMEND_MIN_MATCHED_TAGS = 2
 
+# 見出しスキャン表示が一度に返す最大件数。未読は通常 500 前後なので十分な余裕がある
+HEADLINES_MAX = 2000
+
 from app.config import settings
 from app.database import get_session
 from app.models import Article, ArticleTag, Feed, Genre, Tag
@@ -37,7 +40,10 @@ from app.schemas import (
     DismissRequest,
     ExtractActionRequest,
     GenreCountOut,
+    HeadlineOut,
+    HeadlinesResponse,
     MarkAllReadRequest,
+    MarkReadRequest,
     PaginatedArticles,
     TagSuggestion,
 )
@@ -176,6 +182,49 @@ async def get_genre_counts(session: AsyncSession = Depends(get_session)):
             n.label_ja = "その他"
     out.sort(key=lambda n: (-n.unread_count, n.genre))
     return out
+
+
+@router.get("/articles/headlines", response_model=HeadlinesResponse)
+async def get_headlines(
+    feed_id: int | None = None,
+    is_read: bool | None = None,
+    genre: str | None = None,
+    genre_exact: bool = False,
+    session: AsyncSession = Depends(get_session),
+):
+    """見出しスキャン表示用に、条件に合う記事を列だけで一括して返す。
+
+    ジャンル別にまとめて見せるにはページ分割できない（同じジャンルが途中で切れる）。
+    そのため本文・概要は読まず、必要な列だけを上限付きで全件返す。
+    """
+    stmt = (
+        select(
+            Article.id,
+            Article.title,
+            Feed.title.label("feed_title"),
+            Article.published_at,
+            Article.genre,
+            Article.is_read,
+            Article.is_saved,
+        )
+        .join(Feed)
+        .where(Article.dismissed_at.is_(None))
+    )
+    if feed_id is not None:
+        stmt = stmt.where(Article.feed_id == feed_id)
+    if is_read is not None:
+        stmt = stmt.where(Article.is_read == is_read)
+    if genre is not None:
+        from app.services.genre_scope import genre_keys
+
+        keys = await genre_keys(session, genre, exact=genre_exact)
+        stmt = stmt.where(Article.genre.in_(keys))
+
+    # 1 件多く読んで、切り詰めが起きたかを判定する
+    stmt = stmt.order_by(Article.published_at.desc(), Article.id.desc()).limit(HEADLINES_MAX + 1)
+    rows = (await session.execute(stmt)).all()
+    items = [HeadlineOut.model_validate(row._asdict()) for row in rows[:HEADLINES_MAX]]
+    return HeadlinesResponse(items=items, truncated=len(rows) > HEADLINES_MAX)
 
 
 @router.get("/articles/recommended", response_model=PaginatedArticles)
@@ -646,6 +695,39 @@ async def mark_all_read(
         count += 1
     await session.commit()
     return {"marked": count}
+
+
+@router.post("/articles/mark-read", response_model=dict)
+async def mark_read(
+    body: MarkReadRequest,
+    session: AsyncSession = Depends(get_session),
+):
+    """id を指定して既読・未読をまとめて切り替える。返す ids は実際に値が変わった記事だけ。
+
+    Undo はこの ids を is_read=false で送り直すので、もともと既読だった記事を
+    未読に戻してしまうことがない。FTS トリガーで UPDATE のたびに本文が再索引されるため、
+    ORM で記事を読み込まず、値が変わる行だけを 1 回の UPDATE で更新する。
+    非表示記事は対象外（既読化すると article_cleanup の自動削除保護が外れる）。
+    """
+    changed = (
+        await session.execute(
+            select(Article.id).where(
+                Article.id.in_(body.ids),
+                Article.is_read != body.is_read,
+                Article.dismissed_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    changed = sorted(changed)
+    if changed:
+        read_at = datetime.now(timezone.utc).isoformat() if body.is_read else None
+        await session.execute(
+            update(Article)
+            .where(Article.id.in_(changed))
+            .values(is_read=body.is_read, read_at=read_at)
+        )
+        await session.commit()
+    return {"updated": len(changed), "ids": changed}
 
 
 def _dismiss_targets(body: DismissRequest, *, restoring: bool, keys: list[str] | None):
