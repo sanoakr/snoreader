@@ -201,6 +201,7 @@ async def get_headlines(
         select(
             Article.id,
             Article.title,
+            Article.url,
             Feed.title.label("feed_title"),
             Article.published_at,
             Article.genre,

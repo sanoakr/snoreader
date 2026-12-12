@@ -268,6 +268,7 @@ class PaginatedArticles(BaseModel):
 class HeadlineOut(BaseModel):
     id: int
     title: str
+    url: str
     feed_title: str | None
     published_at: str | None
     genre: str | None

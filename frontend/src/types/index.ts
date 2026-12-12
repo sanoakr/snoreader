@@ -53,6 +53,7 @@ export interface GenreCount {
 export interface Headline {
   id: number;
   title: string;
+  url: string;
   feed_title: string | null;
   published_at: string | null;
   genre: string | null;

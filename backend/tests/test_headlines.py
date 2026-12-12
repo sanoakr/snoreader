@@ -92,7 +92,7 @@ async def test_headlines_returns_light_rows_excluding_dismissed(client: AsyncCli
     assert body["truncated"] is False
     assert [i["title"] for i in body["items"]] == ["new", "old"]
     assert set(body["items"][0]) == {
-        "id", "title", "feed_title", "published_at", "genre", "is_read", "is_saved",
+        "id", "title", "url", "feed_title", "published_at", "genre", "is_read", "is_saved",
     }
     assert body["items"][0]["feed_title"] == "Test Feed"
 

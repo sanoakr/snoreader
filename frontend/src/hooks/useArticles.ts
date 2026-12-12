@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import * as api from '../api/client';
-import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ExtractAction, HeadlinesResponse, PaginatedArticles } from '../types';
+import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ExtractAction, GenreCount, HeadlinesResponse, PaginatedArticles } from '../types';
 
 const ARTICLES_LIMIT = 50;
 
@@ -19,6 +19,9 @@ export function useArticles(filters: ArticleFilters, freezeList = false) {
   });
 }
 
+/** 見出し一覧と、取得時点のジャンル並び（GET /articles/genres）の組 */
+export type HeadlineSnapshot = HeadlinesResponse & { genreTree: GenreCount[] };
+
 /**
  * 見出しスキャン表示のデータ。開いている間は再取得しない固定スナップショットにする
  * （既読にした行が消えたり並びが変わったりすると、どこまで確認したか分からなくなるため）。
@@ -27,9 +30,16 @@ export function useArticles(filters: ArticleFilters, freezeList = false) {
 export function useHeadlines(filters: ArticleFilters, enabled: boolean) {
   return useQuery({
     queryKey: ['headlines', filters],
-    queryFn: () => api.getHeadlines(filters),
+    // ジャンルの並びも同じ時点のものを一緒に取って固定する。件数は既読化のたびに変わり、
+    // 0 件になったジャンルの行が「その他」へ移って一覧が組み変わってしまうため
+    queryFn: async (): Promise<HeadlineSnapshot> => {
+      const [headlines, genreTree] = await Promise.all([api.getHeadlines(filters), api.getGenreCounts()]);
+      return { ...headlines, genreTree };
+    },
     enabled,
     staleTime: Infinity,
+    // 別の絞り込みへ移ったら古いスナップショットは捨てる（戻ったときに最新を取り直す）
+    gcTime: 0,
     refetchOnMount: false,
     refetchOnWindowFocus: false,
   });
