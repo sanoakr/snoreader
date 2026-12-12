@@ -188,6 +188,8 @@ async def get_genre_counts(session: AsyncSession = Depends(get_session)):
 async def get_headlines(
     feed_id: int | None = None,
     is_read: bool | None = None,
+    tag_id: int | None = None,
+    untagged: bool = False,
     genre: str | None = None,
     genre_exact: bool = False,
     session: AsyncSession = Depends(get_session),
@@ -215,6 +217,11 @@ async def get_headlines(
         stmt = stmt.where(Article.feed_id == feed_id)
     if is_read is not None:
         stmt = stmt.where(Article.is_read == is_read)
+    # 絞り込みは GET /articles と同じ意味にそろえる（タグを選んだまま見出し表示にしても効くように）
+    if tag_id is not None:
+        stmt = stmt.where(Article.id.in_(select(ArticleTag.article_id).where(ArticleTag.tag_id == tag_id)))
+    if untagged:
+        stmt = stmt.where(~Article.id.in_(select(ArticleTag.article_id)))
     if genre is not None:
         from app.services.genre_scope import genre_keys
 

@@ -89,6 +89,8 @@ export function getHeadlines(filters: ArticleFilters = {}): Promise<HeadlinesRes
   const params = new URLSearchParams();
   if (filters.feed_id != null) params.set('feed_id', String(filters.feed_id));
   if (filters.is_read != null) params.set('is_read', String(filters.is_read));
+  if (filters.tag_id != null) params.set('tag_id', String(filters.tag_id));
+  if (filters.untagged) params.set('untagged', 'true');
   if (filters.genre) params.set('genre', filters.genre);
   if (filters.genre_exact) params.set('genre_exact', 'true');
   return fetchJSON(`${BASE}/articles/headlines?${params}`);

@@ -36,6 +36,9 @@ type ListMode = 'card' | 'headline';
 // 前後移動・保存・元記事を開く操作に必要な最小限の項目。カードと見出しの両方が満たす
 type NavItem = Pick<Article, 'id' | 'url' | 'is_saved'>;
 
+// ページ送りで「全体が見えている」とみなす上端の許容誤差（サブピクセルの丸め対策）
+const ROW_TOP_TOLERANCE_PX = 1;
+
 function ExtractStatusBadge({ status }: { status: string | null | undefined }) {
   if (!status) return null;
   const label = EXTRACT_STATUS_LABEL[status] ?? status;
@@ -469,11 +472,17 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const advancePage = useCallback(() => {
     const container = listRef.current;
     if (!container) return;
+    // モバイルでリーダーを開いている間、一覧はリーダーの下に隠れている。外付けキーボードの
+    // Space で隠れた行を既読にしないよう、何もしない
+    if (selectedId != null && window.innerWidth < 768) return;
     const box = container.getBoundingClientRect();
     const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-article-id]'));
+    // 上端だけ 1px の誤差を許す。行の高さは小数（約 28.25px）で、スクロール量がブラウザで
+    // 丸められると、前の画面の下端で切れていた行が上端から 0.25〜0.5px はみ出して
+    // 「全体が見えていない」と判定され、次の Space で飛ばされていた（実測）
     const visible = rows.filter(row => {
       const r = row.getBoundingClientRect();
-      return r.top >= box.top && r.bottom <= box.bottom;
+      return r.top >= box.top - ROW_TOP_TOLERANCE_PX && r.bottom <= box.bottom;
     });
     const ids = visible
       .filter(row => row.dataset.headlineUnread === 'true')
@@ -488,8 +497,9 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       return;
     }
     // 全体が見える行が 1 つも無い（行より表示領域が狭い）ときは 1 画面分だけ進める
-    container.scrollTop += last ? last.getBoundingClientRect().bottom - box.top : container.clientHeight;
-  }, [markRead]);
+    // 切り捨てて、切れていた行が上端より上へ出ない側に丸める
+    container.scrollTop += Math.floor(last ? last.getBoundingClientRect().bottom - box.top : container.clientHeight);
+  }, [markRead, selectedId]);
 
   // Keyboard navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
@@ -506,6 +516,9 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
         // リーダー側の Space スクロールはこのモードでは登録されない（spaceScroll=false）
         if (!isHeadline || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) break;
         e.preventDefault();
+        // 押しっぱなしのキーリピート（毎秒 30 回ほど）で画面を次々に既読にしないよう、
+        // 1 回の押下で 1 画面だけ進め、前の既読化の応答待ちの間も進めない
+        if (e.repeat || markRead.isPending) break;
         advancePage();
         break;
       }
@@ -547,7 +560,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
         break;
       }
     }
-  }, [navItems, selectedId, updateArticle, queryClient, reloadPage, isHeadline, advancePage]);
+  }, [navItems, selectedId, updateArticle, queryClient, reloadPage, isHeadline, advancePage, markRead.isPending]);
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);

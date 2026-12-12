@@ -159,3 +159,23 @@ async def test_mark_read_false_reverts_and_clears_read_at(client: AsyncClient) -
 async def test_mark_read_rejects_empty_ids(client: AsyncClient) -> None:
     res = await client.post("/api/articles/mark-read", json={"ids": []})
     assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_headlines_respects_tag_and_untagged_filters(client: AsyncClient) -> None:
+    from app.database import async_session
+    from app.models import ArticleTag, Tag
+
+    a1, a2 = await _seed([{"title": "tagged"}, {"title": "plain"}])
+    async with async_session() as session:
+        tag = Tag(name="rust")
+        session.add(tag)
+        await session.flush()
+        session.add(ArticleTag(article_id=a1, tag_id=tag.id))
+        await session.commit()
+        tag_id = tag.id
+
+    tagged = (await client.get("/api/articles/headlines", params={"tag_id": tag_id})).json()
+    assert [i["title"] for i in tagged["items"]] == ["tagged"]
+    untagged = (await client.get("/api/articles/headlines", params={"untagged": "true"})).json()
+    assert [i["title"] for i in untagged["items"]] == ["plain"]

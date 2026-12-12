@@ -275,6 +275,9 @@ function useInvalidateAfterBulk() {
   const qc = useQueryClient();
   return () => {
     qc.invalidateQueries({ queryKey: ['articles'] });
+    // 見出し表示のスナップショットも取り直す。残すと非表示にした行が未読（太字）のまま残り、
+    // mark-read は非表示記事を飛ばすので、その行は二度と既読にならない
+    qc.invalidateQueries({ queryKey: ['headlines'] });
     qc.invalidateQueries({ queryKey: ['genre-counts'] });
     qc.invalidateQueries({ queryKey: ['feeds'] });
     qc.invalidateQueries({ queryKey: ['recommended-count'] });
