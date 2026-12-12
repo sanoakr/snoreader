@@ -7,7 +7,7 @@ import { getArticle } from '../../api/client';
 import { ArticleCard } from './ArticleCard';
 import { ArticleReader } from './ArticleReader';
 import { HeadlineList } from './HeadlineList';
-import { groupHeadlines } from './headlineGroups';
+import { groupHeadlines, pageGroups } from './headlineGroups';
 import { Spinner } from '../common/Spinner';
 
 const EXTRACT_STATUS_LABEL: Record<string, string> = {
@@ -36,8 +36,8 @@ type ListMode = 'card' | 'headline';
 // 前後移動・保存・元記事を開く操作に必要な最小限の項目。カードと見出しの両方が満たす
 type NavItem = Pick<Article, 'id' | 'url' | 'is_saved'>;
 
-// ページ送りで「全体が見えている」とみなす上端の許容誤差（サブピクセルの丸め対策）
-const ROW_TOP_TOLERANCE_PX = 1;
+// 見出し表示の 1 ページの件数。ページ送りで既読にするのもこの単位
+const HEADLINE_PAGE_SIZE = 15;
 
 function ExtractStatusBadge({ status }: { status: string | null | undefined }) {
   if (!status) return null;
@@ -86,6 +86,11 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
 
   const isExtractFailedView = !!filters.extract_failed;
   const isUnreadView = filters.is_read === false && !isExtractFailedView;
+  const isSearching = searchQuery.length > 0;
+  // 見出しスキャン表示は通常の一覧だけで使う（推薦・保存・非表示・取得失敗・検索中はカード）
+  const headlineAvailable = !filters.recommended && !filters.unrecommended && !filters.is_saved
+    && !filters.dismissed && !isExtractFailedView && !isSearching;
+  const isHeadline = listMode === 'headline' && headlineAvailable;
   const {
     data,
     fetchNextPage,
@@ -95,6 +100,8 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   } = useArticles(
     isExtractFailedView ? { ...filters, extract_failed: undefined } : filters,
     isUnreadView,
+    // 見出し表示中はカード用の一覧を使わないので取りに行かない
+    !isHeadline,
   );
 
   // ページ全体を再読み込みする（r キー・モバイルのプルダウン共通）。
@@ -195,7 +202,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     ? genreCountEntry?.direct_count ?? 0
     : genreCountEntry?.unread_count ?? 0;
 
-  const isSearching = searchQuery.length > 0;
   const isLoading = isExtractFailedView
     ? extractFailed.isLoading
     : isSearching
@@ -214,22 +220,27 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       ? (searchResults.data?.total ?? 0)
       : (data?.pages[0]?.total ?? 0);
 
-  // 見出しスキャン表示は通常の一覧だけで使う（推薦・保存・非表示・取得失敗・検索中はカード）
-  const headlineAvailable = !filters.recommended && !filters.unrecommended && !filters.is_saved
-    && !filters.dismissed && !isExtractFailedView && !isSearching;
-  const isHeadline = listMode === 'headline' && headlineAvailable;
   const headlines = useHeadlines(filters, isHeadline);
   // ジャンルの並びは見出しと同時に取得した時点のもので固定する（useHeadlines 参照）
   const headlineGroups = useMemo(
     () => groupHeadlines(headlines.data?.items ?? [], headlines.data?.genreTree),
     [headlines.data],
   );
-  const headlineNav = useMemo(() => headlineGroups.flatMap(g => g.items), [headlineGroups]);
-  const headlineUnread = headlineNav.filter(h => !h.is_read).length;
+  const headlineAll = useMemo(() => headlineGroups.flatMap(g => g.items), [headlineGroups]);
+  const headlineUnread = headlineAll.filter(h => !h.is_read).length;
+  const headlinePageCount = Math.max(1, Math.ceil(headlineAll.length / HEADLINE_PAGE_SIZE));
+  const [headlinePage, setHeadlinePage] = useState(0);
+  const headlinePageGroups = useMemo(
+    () => pageGroups(headlineGroups, headlinePage * HEADLINE_PAGE_SIZE, HEADLINE_PAGE_SIZE),
+    [headlineGroups, headlinePage],
+  );
+  const headlineNav = useMemo(() => headlinePageGroups.flatMap(g => g.items), [headlinePageGroups]);
+  const isLastHeadlinePage = headlinePage >= headlinePageCount - 1;
   const markRead = useMarkRead();
-  // 直前のページ送りで既読にした id（Undo 用）と、末尾まで確認し終えたかどうか
-  const [lastMarked, setLastMarked] = useState<number[]>([]);
-  const [reachedEnd, setReachedEnd] = useState(false);
+  // 直前のページ送りで既読にした id とそのページ（Undo で未読に戻し、そのページへ戻る）
+  const [lastMarked, setLastMarked] = useState<{ ids: number[]; page: number } | null>(null);
+  // 既読化の失敗。行は太字のまま残るが、ページを進めないので気付けるように表示する
+  const [markError, setMarkError] = useState(false);
 
   // When a background refetch removes the selected article (e.g. Unread view
   // after mark-as-read), keep it visible by prepending the pinned copy so
@@ -257,8 +268,9 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     pinnedArticleRef.current = null;
     setSelectedId(null);
     setLastDismissed(null);
-    setLastMarked([]);
-    setReachedEnd(false);
+    setLastMarked(null);
+    setMarkError(false);
+    setHeadlinePage(0);
   }, [filters, searchQuery, isHeadline]);
 
   // Report current view total to the parent (used by the mobile header)
@@ -465,41 +477,49 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     };
   }, [selectedId, reloadPage]);
 
-  // 見出し表示のページ送り。一覧の表示領域に「全体が」収まっている未読行だけを既読にし、
-  // 最後に全体が見えていた行の下端が新しい画面の上端に来るまでスクロールする。
-  // 下端で一部だけ見えていた行は既読にせず、次の画面の先頭に来る（読み飛ばしが起きない）。
-  // 手でスクロールして通り過ぎた行は既読にしない（太字のまま残り、見ていない所が分かる）
+  // 見出し表示のページ送り。今のページ（15 件）の未読を既読にしてから次のページへ進む。
+  // 既読化が成功してから進める: 失敗したまま進むと、未読のまま残った行に気付けない
   const advancePage = useCallback(() => {
-    const container = listRef.current;
-    if (!container) return;
     // モバイルでリーダーを開いている間、一覧はリーダーの下に隠れている。外付けキーボードの
-    // Space で隠れた行を既読にしないよう、何もしない
+    // Space で見ていないページを既読にしないよう、何もしない
     if (selectedId != null && window.innerWidth < 768) return;
-    const box = container.getBoundingClientRect();
-    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-article-id]'));
-    // 上端だけ 1px の誤差を許す。行の高さは小数（約 28.25px）で、スクロール量がブラウザで
-    // 丸められると、前の画面の下端で切れていた行が上端から 0.25〜0.5px はみ出して
-    // 「全体が見えていない」と判定され、次の Space で飛ばされていた（実測）
-    const visible = rows.filter(row => {
-      const r = row.getBoundingClientRect();
-      return r.top >= box.top - ROW_TOP_TOLERANCE_PX && r.bottom <= box.bottom;
-    });
-    const ids = visible
-      .filter(row => row.dataset.headlineUnread === 'true')
-      .map(row => Number(row.dataset.articleId));
-    if (ids.length > 0) {
-      markRead.mutate({ ids, isRead: true }, { onSuccess: (r) => setLastMarked(r.ids) });
-    }
-    const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
-    const last = visible[visible.length - 1];
-    if (atBottom) {
-      setReachedEnd(true);
+    if (markRead.isPending) return;
+    const page = headlinePage;
+    const goNextPage = () => {
+      if (page < headlinePageCount - 1) {
+        setHeadlinePage(page + 1);
+        listRef.current?.scrollTo(0, 0);
+      }
+    };
+    const ids = headlineNav.filter(h => !h.is_read).map(h => h.id);
+    setMarkError(false);
+    if (ids.length === 0) {
+      goNextPage();
       return;
     }
-    // 全体が見える行が 1 つも無い（行より表示領域が狭い）ときは 1 画面分だけ進める
-    // 切り捨てて、切れていた行が上端より上へ出ない側に丸める
-    container.scrollTop += Math.floor(last ? last.getBoundingClientRect().bottom - box.top : container.clientHeight);
-  }, [markRead, selectedId]);
+    markRead.mutate({ ids, isRead: true }, {
+      onSuccess: (r) => {
+        setLastMarked({ ids: r.ids, page });
+        goNextPage();
+      },
+      onError: () => setMarkError(true),
+    });
+  }, [markRead, selectedId, headlinePage, headlinePageCount, headlineNav]);
+
+  // 既読にせず前のページへ戻る（Shift+Space）
+  const prevHeadlinePage = useCallback(() => {
+    if (headlinePage === 0) return;
+    setHeadlinePage(headlinePage - 1);
+    listRef.current?.scrollTo(0, 0);
+  }, [headlinePage]);
+
+  const undoMarkRead = useCallback(() => {
+    if (!lastMarked || markRead.isPending) return;
+    markRead.mutate({ ids: lastMarked.ids, isRead: false });
+    setHeadlinePage(lastMarked.page);
+    setLastMarked(null);
+    listRef.current?.scrollTo(0, 0);
+  }, [lastMarked, markRead]);
 
   // Keyboard navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
@@ -512,14 +532,16 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
 
     switch (e.key) {
       case ' ': {
-        // 見出し表示の Space は「見えている行を既読にして次の画面へ」。
+        // 見出し表示の Space は「このページを既読にして次のページへ」、Shift+Space は前のページへ。
         // リーダー側の Space スクロールはこのモードでは登録されない（spaceScroll=false）
-        if (!isHeadline || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) break;
+        if (!isHeadline || e.metaKey || e.ctrlKey || e.altKey) break;
+        // フォーカス中のボタンが Space で押されてページが二重に進まないよう、既定動作は常に止める
         e.preventDefault();
-        // 押しっぱなしのキーリピート（毎秒 30 回ほど）で画面を次々に既読にしないよう、
-        // 1 回の押下で 1 画面だけ進め、前の既読化の応答待ちの間も進めない
+        // 押しっぱなしのキーリピート（毎秒 30 回ほど）でページを次々に既読にしないよう、
+        // 1 回の押下で 1 ページだけ進め、前の既読化の応答待ちの間も進めない
         if (e.repeat || markRead.isPending) break;
-        advancePage();
+        if (e.shiftKey) prevHeadlinePage();
+        else advancePage();
         break;
       }
       case 'j':
@@ -560,7 +582,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
         break;
       }
     }
-  }, [navItems, selectedId, updateArticle, queryClient, reloadPage, isHeadline, advancePage, markRead.isPending]);
+  }, [navItems, selectedId, updateArticle, queryClient, reloadPage, isHeadline, advancePage, prevHeadlinePage, markRead.isPending]);
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);
@@ -581,10 +603,13 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     `px-2 py-1 text-xs rounded ${active ? 'bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-900' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'}`;
 
   return (
-    <div className="flex flex-1 min-w-0">
+    // PC の見出し表示は上下分割（見出しは横に長いので一覧を上に全幅で、リーダーを下に置く）
+    <div className={`flex flex-1 min-w-0 ${isHeadline ? 'md:flex-col md:h-screen' : ''}`}>
       {/* Article list panel。モバイルは App の固定ヘッダー（pt-12）の分だけ低くしないと、
           下端（見出し表示のページ送りバー）が画面外に出る */}
-      <div className={`w-full ${isHeadline ? 'md:w-[40rem]' : 'md:w-96'} shrink-0 md:border-r border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] md:h-screen`}>
+      <div className={`w-full shrink-0 border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] ${
+        isHeadline ? 'md:h-auto md:max-h-[65vh] md:border-b' : 'md:w-96 md:h-screen md:border-r'
+      }`}>
         {/* Toolbar */}
         <div className="p-2 border-b border-gray-200 dark:border-gray-700 space-y-2">
           {isExtractFailedView ? (
@@ -670,7 +695,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               </>
             )}
             <div className="flex-1" />
-            <span className="text-xs text-gray-400">{isHeadline ? headlineNav.length : total}</span>
+            <span className="text-xs text-gray-400">{isHeadline ? headlineAll.length : total}</span>
             {selectedTag ? (
               <button
                 onClick={() => {
@@ -813,10 +838,10 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
           {isHeadline ? (
             <>
               {headlines.isLoading && <div className="flex justify-center p-6"><Spinner /></div>}
-              {!headlines.isLoading && headlineNav.length === 0 && (
+              {!headlines.isLoading && headlineAll.length === 0 && (
                 <p className="p-4 text-sm text-gray-400">No articles found</p>
               )}
-              <HeadlineList groups={headlineGroups} selectedId={selectedId} onSelect={setSelectedId} />
+              <HeadlineList groups={headlinePageGroups} selectedId={selectedId} onSelect={setSelectedId} />
             </>
           ) : (
           <>
@@ -882,35 +907,43 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
           )}
         </div>
 
-        {/* 見出し表示のページ送りバー。スクロール領域の外に置く（行に重なると、
-            見えていない行まで「画面内」と判定して既読にしてしまうため） */}
+        {/* 見出し表示のページ送りバー */}
         {isHeadline && (
           <div className="shrink-0 p-2 border-t border-gray-200 dark:border-gray-700 flex items-center gap-2 text-xs">
             <button
+              type="button"
+              onClick={prevHeadlinePage}
+              // クリックでフォーカスを取らない（取ると次の Space でボタンも押されて二重に動く）
+              onMouseDown={(e) => e.preventDefault()}
+              disabled={headlinePage === 0}
+              className="px-2 py-2 rounded bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-40"
+              title="前のページ（Shift+Space）"
+            >
+              ←
+            </button>
+            <button
+              type="button"
               onClick={advancePage}
+              onMouseDown={(e) => e.preventDefault()}
               disabled={markRead.isPending}
               className="flex-1 px-3 py-2 rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
             >
-              ✓ ここまで既読にして次へ <span className="opacity-70">(Space)</span>
+              ✓ このページを既読にして{isLastHeadlinePage ? '終える' : '次へ'} <span className="opacity-70">(Space)</span>
             </button>
             <span className="text-gray-500 whitespace-nowrap">
-              {!reachedEnd
-                ? `未読 ${headlineUnread}`
-                : headlineUnread === 0
-                  ? 'すべて確認しました'
-                  // 手で飛ばした行が上に残っている。太字の行を探せば見落としが分かる
-                  : `末尾まで来ました（未読 ${headlineUnread}）`}
+              {headlinePage + 1}/{headlinePageCount} ·{' '}
+              {headlineUnread === 0 ? 'すべて確認しました' : `未読 ${headlineUnread}`}
             </span>
-            {lastMarked.length > 0 && (
+            {markError && <span className="text-red-500 whitespace-nowrap">既読にできませんでした</span>}
+            {lastMarked && lastMarked.ids.length > 0 && (
               <button
-                onClick={() => {
-                  markRead.mutate({ ids: lastMarked, isRead: false });
-                  setLastMarked([]);
-                  setReachedEnd(false);
-                }}
-                className="text-blue-500 hover:text-blue-700 whitespace-nowrap"
+                type="button"
+                onClick={undoMarkRead}
+                onMouseDown={(e) => e.preventDefault()}
+                disabled={markRead.isPending}
+                className="text-blue-500 hover:text-blue-700 whitespace-nowrap disabled:opacity-50"
               >
-                元に戻す ({lastMarked.length})
+                元に戻す ({lastMarked.ids.length})
               </button>
             )}
             {headlines.data?.truncated && <span className="text-amber-600 whitespace-nowrap">先頭 2000 件のみ</span>}
@@ -919,7 +952,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       </div>
 
       {/* Reader panel */}
-      <div className={`flex-1 min-w-0 ${selectedId ? 'fixed inset-0 z-20 bg-white dark:bg-gray-950 md:relative md:z-auto' : 'hidden md:block'}`}>
+      <div className={`flex-1 min-w-0 ${isHeadline ? 'md:min-h-0' : ''} ${selectedId ? 'fixed inset-0 z-20 bg-white dark:bg-gray-950 md:relative md:z-auto' : 'hidden md:block'}`}>
         {selectedId ? (
           <>
             <div className="md:hidden fixed top-0 left-0 right-0 z-30 h-12 flex items-center gap-1 px-2 bg-white/95 dark:bg-gray-950/95 backdrop-blur border-b border-gray-200 dark:border-gray-700">
@@ -977,6 +1010,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               onSelect={handleSelect}
               scrollRef={readerScrollRef}
               spaceScroll={!isHeadline}
+              fillParent={isHeadline}
             />
           </>
         ) : (

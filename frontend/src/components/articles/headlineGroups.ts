@@ -40,3 +40,35 @@ export function groupHeadlines(items: Headline[], genreTree: GenreCount[] | unde
   if (rest.length > 0) groups.push({ key: OTHER_KEY, label: OTHER_LABEL, items: rest });
   return groups;
 }
+
+/** 1 ページに表示するグループの断片。件数はページ内ではなくグループ全体のもの */
+export interface HeadlinePageGroup extends HeadlineGroup {
+  unread: number;
+  total: number;
+  // 前のページから続いているグループか（見出しに「続き」と出す）
+  continued: boolean;
+}
+
+/**
+ * グループ順に平らに並べた見出しのうち [start, start + size) を切り出し、
+ * グループごとにまとめ直す。グループ見出しの件数はグループ全体で数える
+ */
+export function pageGroups(groups: HeadlineGroup[], start: number, size: number): HeadlinePageGroup[] {
+  const end = start + size;
+  const result: HeadlinePageGroup[] = [];
+  let offset = 0;
+  for (const g of groups) {
+    const gStart = offset;
+    const gEnd = offset + g.items.length;
+    offset = gEnd;
+    if (gEnd <= start || gStart >= end) continue;
+    result.push({
+      ...g,
+      items: g.items.slice(Math.max(start - gStart, 0), Math.min(end, gEnd) - gStart),
+      unread: g.items.filter(h => !h.is_read).length,
+      total: g.items.length,
+      continued: gStart < start,
+    });
+  }
+  return result;
+}

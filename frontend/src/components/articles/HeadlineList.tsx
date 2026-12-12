@@ -1,17 +1,16 @@
 import { useUpdateArticle } from '../../hooks/useArticles';
-import type { HeadlineGroup } from './headlineGroups';
+import type { HeadlinePageGroup } from './headlineGroups';
 import { timeAgo } from './timeAgo';
 
 interface Props {
-  groups: HeadlineGroup[];
+  groups: HeadlinePageGroup[];
   selectedId: number | null;
   onSelect: (id: number) => void;
 }
 
 /**
- * 見出しスキャン表示。1 記事 1 行（長いタイトルは折り返す）でジャンル別に並べる。
- * ジャンル見出しは sticky にしない: 行に重なると「画面内にあるが実は隠れている行」が
- * 生まれ、ページ送りで見ていない見出しを既読にしてしまうため。
+ * 見出しスキャン表示の 1 ページ分。1 記事 1 行（長いタイトルは折り返す）でジャンル別に並べる。
+ * グループ見出しの件数はページ内ではなくグループ全体（未読/全件）
  */
 export function HeadlineList({ groups, selectedId, onSelect }: Props) {
   const updateArticle = useUpdateArticle();
@@ -19,20 +18,19 @@ export function HeadlineList({ groups, selectedId, onSelect }: Props) {
   return (
     <div>
       {groups.map(group => {
-        const unread = group.items.filter(h => !h.is_read).length;
         return (
           <section key={group.key}>
-            <h3 className="px-3 pt-3 pb-1 text-xs font-semibold text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+            <h3 className="px-3 pt-2 pb-0.5 text-xs font-semibold text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
               {group.label}
-              <span className="ml-1 font-normal text-gray-400">({unread}/{group.items.length})</span>
+              {group.continued && <span className="ml-1 font-normal text-gray-400">（続き）</span>}
+              <span className="ml-1 font-normal text-gray-400">({group.unread}/{group.total})</span>
             </h3>
             {group.items.map(h => (
               <div
                 key={h.id}
                 data-article-id={h.id}
-                data-headline-unread={h.is_read ? undefined : 'true'}
                 onClick={() => onSelect(h.id)}
-                className={`flex items-start gap-2 px-3 py-1 cursor-pointer text-sm border-b border-gray-50 dark:border-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800/50 ${
+                className={`flex items-start gap-2 px-3 py-0.5 cursor-pointer text-sm border-b border-gray-50 dark:border-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800/50 ${
                   h.id === selectedId ? 'bg-blue-50 dark:bg-blue-900/20' : ''
                 } ${h.is_read ? 'opacity-50' : ''}`}
               >
