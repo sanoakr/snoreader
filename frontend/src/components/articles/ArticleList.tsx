@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useAiStatus, useArticles, useDismiss, useExtractAction, useExtractFailed, useGenreCounts, useMarkAllRead, useSearchArticles, useUndismiss, useUpdateArticle } from '../../hooks/useArticles';
+import { useAiStatus, useArticles, useDismiss, useExtractAction, useExtractFailed, useGenreCounts, useHeadlines, useMarkAllRead, useMarkRead, useSearchArticles, useUndismiss, useUpdateArticle } from '../../hooks/useArticles';
 import { useTags, useBulkDeleteTags } from '../../hooks/useTags';
 import type { Article, ArticleFilters } from '../../types';
 import { getArticle } from '../../api/client';
 import { ArticleCard } from './ArticleCard';
 import { ArticleReader } from './ArticleReader';
+import { HeadlineList } from './HeadlineList';
+import { groupHeadlines } from './headlineGroups';
 import { Spinner } from '../common/Spinner';
 
 const EXTRACT_STATUS_LABEL: Record<string, string> = {
@@ -26,6 +28,16 @@ const EXTRACT_STATUS_COLOR: Record<string, string> = {
 
 // 選択位置が読み込み済みリストの終端からこの件数以内に入ったら次ページを取得する
 const NEXT_PAGE_LOOKAHEAD = 5;
+
+// 一覧の表示形式（カード / 見出し）を端末ごとに覚えておくキー
+const LIST_MODE_KEY = 'snoreader_list_mode';
+type ListMode = 'card' | 'headline';
+
+// 前後移動・保存・元記事を開く操作に必要な最小限の項目。カードと見出しの両方が満たす
+type NavItem = Pick<Article, 'id' | 'url' | 'is_saved'>;
+
+// ページ送りで「全体が見えている」とみなす上端の許容誤差（サブピクセルの丸め対策）
+const ROW_TOP_TOLERANCE_PX = 1;
 
 function ExtractStatusBadge({ status }: { status: string | null | undefined }) {
   if (!status) return null;
@@ -57,6 +69,15 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   // する「飛び元」記事 ID。リスト内の記事を開いている間は null。
   const [anchorId, setAnchorId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [listMode, setListMode] = useState<ListMode>(
+    () => (localStorage.getItem(LIST_MODE_KEY) === 'headline' ? 'headline' : 'card'),
+  );
+  const changeListMode = (mode: ListMode) => {
+    setListMode(mode);
+    localStorage.setItem(LIST_MODE_KEY, mode);
+    // 見出し表示に入り直したら、前回のスナップショットではなく最新の未読を出す
+    if (mode === 'headline') queryClient.invalidateQueries({ queryKey: ['headlines'] });
+  };
   const searchRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -193,6 +214,23 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       ? (searchResults.data?.total ?? 0)
       : (data?.pages[0]?.total ?? 0);
 
+  // 見出しスキャン表示は通常の一覧だけで使う（推薦・保存・非表示・取得失敗・検索中はカード）
+  const headlineAvailable = !filters.recommended && !filters.unrecommended && !filters.is_saved
+    && !filters.dismissed && !isExtractFailedView && !isSearching;
+  const isHeadline = listMode === 'headline' && headlineAvailable;
+  const headlines = useHeadlines(filters, isHeadline);
+  // ジャンルの並びは見出しと同時に取得した時点のもので固定する（useHeadlines 参照）
+  const headlineGroups = useMemo(
+    () => groupHeadlines(headlines.data?.items ?? [], headlines.data?.genreTree),
+    [headlines.data],
+  );
+  const headlineNav = useMemo(() => headlineGroups.flatMap(g => g.items), [headlineGroups]);
+  const headlineUnread = headlineNav.filter(h => !h.is_read).length;
+  const markRead = useMarkRead();
+  // 直前のページ送りで既読にした id（Undo 用）と、末尾まで確認し終えたかどうか
+  const [lastMarked, setLastMarked] = useState<number[]>([]);
+  const [reachedEnd, setReachedEnd] = useState(false);
+
   // When a background refetch removes the selected article (e.g. Unread view
   // after mark-as-read), keep it visible by prepending the pinned copy so
   // prev/next navigation and the floating controls keep working.
@@ -211,13 +249,17 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     return articles;
   }, [articles, selectedId, isExtractFailedView]);
 
+  const navItems: NavItem[] = isHeadline ? headlineNav : displayArticles;
+
   // Reset scroll on filter/search change, clear pinned article, and auto-select first article
   useEffect(() => {
     listRef.current?.scrollTo(0, 0);
     pinnedArticleRef.current = null;
     setSelectedId(null);
     setLastDismissed(null);
-  }, [filters, searchQuery]);
+    setLastMarked([]);
+    setReachedEnd(false);
+  }, [filters, searchQuery, isHeadline]);
 
   // Report current view total to the parent (used by the mobile header)
   useEffect(() => {
@@ -231,10 +273,12 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     if (selectedId != null) return;
     if (isLoading) return;
     if (typeof window !== 'undefined' && window.innerWidth < 768) return;
+    // 見出し表示では自動で開かない（開くと既読になり、見出しを見る前に 1 件消化してしまう）
+    if (isHeadline) return;
     if (displayArticles.length > 0) {
       setSelectedId(displayArticles[0].id);
     }
-  }, [displayArticles, isLoading, selectedId]);
+  }, [displayArticles, isLoading, selectedId, isHeadline]);
 
   // Infinite scroll via IntersectionObserver
   useEffect(() => {
@@ -253,71 +297,71 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   // ジャンプした等) 飛び元の記事 = anchorId の位置を基準にする。
   // これが無いと currentIndex = -1 のまま hasPrev/hasNext が両方 false になり、
   // モバイルのフリック移動と前後ボタンが復帰不能に無効化される。
-  const listIndex = displayArticles.findIndex(a => a.id === selectedId);
-  const anchorIndex = anchorId != null ? displayArticles.findIndex(a => a.id === anchorId) : -1;
+  const listIndex = navItems.findIndex(a => a.id === selectedId);
+  const anchorIndex = anchorId != null ? navItems.findIndex(a => a.id === anchorId) : -1;
   const isOffList = listIndex < 0 && anchorIndex >= 0;
   const currentIndex = listIndex >= 0 ? listIndex : anchorIndex;
   const hasPrev = isOffList
-    ? currentIndex >= 0 && currentIndex < displayArticles.length
+    ? currentIndex >= 0 && currentIndex < navItems.length
     : currentIndex > 0;
-  const hasNext = currentIndex >= 0 && currentIndex < displayArticles.length - 1;
+  const hasNext = currentIndex >= 0 && currentIndex < navItems.length - 1;
 
   // モバイルでは Reader がリストを覆い scrollIntoView も行わないため、
   // 無限スクロールの sentinel が可視化されず fetchNextPage が発火しない。
   // 読み込み済みリストの終端に近づいたら明示的に次ページを取得しないと、
   // 末尾の記事で hasNext = false になりフリックでの前進が止まる。
   useEffect(() => {
-    if (isSearching || isExtractFailedView) return;
+    if (isSearching || isExtractFailedView || isHeadline) return;
     if (!hasNextPage || isFetchingNextPage) return;
     if (currentIndex < 0) return;
-    if (currentIndex >= displayArticles.length - NEXT_PAGE_LOOKAHEAD) fetchNextPage();
+    if (currentIndex >= navItems.length - NEXT_PAGE_LOOKAHEAD) fetchNextPage();
   }, [
-    currentIndex, displayArticles.length, hasNextPage, isFetchingNextPage,
-    fetchNextPage, isSearching, isExtractFailedView,
+    currentIndex, navItems.length, hasNextPage, isFetchingNextPage,
+    fetchNextPage, isSearching, isExtractFailedView, isHeadline,
   ]);
 
   const goNext = useCallback((idx: number) => {
-    const next = idx < displayArticles.length - 1 ? idx + 1 : idx;
-    if (next === -1 && displayArticles.length > 0) setSelectedId(displayArticles[0].id);
-    else if (displayArticles[next]) setSelectedId(displayArticles[next].id);
-  }, [displayArticles]);
+    const next = idx < navItems.length - 1 ? idx + 1 : idx;
+    if (next === -1 && navItems.length > 0) setSelectedId(navItems[0].id);
+    else if (navItems[next]) setSelectedId(navItems[next].id);
+  }, [navItems]);
 
   const goPrev = useCallback((idx: number) => {
     const prev = idx > 0 ? idx - 1 : 0;
-    if (displayArticles[prev]) setSelectedId(displayArticles[prev].id);
-  }, [displayArticles]);
+    if (navItems[prev]) setSelectedId(navItems[prev].id);
+  }, [navItems]);
 
   // 隣接記事をプリフェッチしてナビ時のフラッシュを防ぐ
   useEffect(() => {
     const prefetch = (idx: number) => {
-      const a = displayArticles[idx];
+      const a = navItems[idx];
       if (a) queryClient.prefetchQuery({ queryKey: ['article', a.id], queryFn: () => getArticle(a.id) });
     };
     prefetch(currentIndex + 1);
     prefetch(currentIndex - 1);
-  }, [currentIndex, displayArticles, queryClient]);
+  }, [currentIndex, navItems, queryClient]);
 
   // ArticleReader に渡す安定コールバック（pullDistance 変化で再レンダリングさせない）
   // リスト外の記事 (Related saved) を開いている間の「前へ」は、飛び元の記事に戻す。
   const handlePrev = useCallback(() => {
     if (isOffList) {
-      const source = displayArticles[currentIndex];
+      const source = navItems[currentIndex];
       if (source) setSelectedId(source.id);
       return;
     }
     goPrev(currentIndex);
-  }, [isOffList, displayArticles, currentIndex, goPrev]);
+  }, [isOffList, navItems, currentIndex, goPrev]);
   const handleNext = useCallback(() => goNext(currentIndex), [goNext, currentIndex]);
   // Related saved のようにリスト外の記事へ飛ぶ場合、飛び元をナビゲーション基準
   // として残す。リスト外 → リスト外の連続ジャンプでも基準を保持する。
   const handleSelect = useCallback((id: number) => {
     setAnchorId(prev => {
-      if (displayArticles.some(a => a.id === id)) return null;
-      if (selectedId != null && displayArticles.some(a => a.id === selectedId)) return selectedId;
+      if (navItems.some(a => a.id === id)) return null;
+      if (selectedId != null && navItems.some(a => a.id === selectedId)) return selectedId;
       return prev;
     });
     setSelectedId(id);
-  }, [displayArticles, selectedId]);
+  }, [navItems, selectedId]);
 
   // モバイル記事リーダーのプルリフレッシュ
   // スクロールコンテナ自身にネイティブ touch リスナーを張る方式が iOS Safari で最も確実。
@@ -421,6 +465,42 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     };
   }, [selectedId, reloadPage]);
 
+  // 見出し表示のページ送り。一覧の表示領域に「全体が」収まっている未読行だけを既読にし、
+  // 最後に全体が見えていた行の下端が新しい画面の上端に来るまでスクロールする。
+  // 下端で一部だけ見えていた行は既読にせず、次の画面の先頭に来る（読み飛ばしが起きない）。
+  // 手でスクロールして通り過ぎた行は既読にしない（太字のまま残り、見ていない所が分かる）
+  const advancePage = useCallback(() => {
+    const container = listRef.current;
+    if (!container) return;
+    // モバイルでリーダーを開いている間、一覧はリーダーの下に隠れている。外付けキーボードの
+    // Space で隠れた行を既読にしないよう、何もしない
+    if (selectedId != null && window.innerWidth < 768) return;
+    const box = container.getBoundingClientRect();
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-article-id]'));
+    // 上端だけ 1px の誤差を許す。行の高さは小数（約 28.25px）で、スクロール量がブラウザで
+    // 丸められると、前の画面の下端で切れていた行が上端から 0.25〜0.5px はみ出して
+    // 「全体が見えていない」と判定され、次の Space で飛ばされていた（実測）
+    const visible = rows.filter(row => {
+      const r = row.getBoundingClientRect();
+      return r.top >= box.top - ROW_TOP_TOLERANCE_PX && r.bottom <= box.bottom;
+    });
+    const ids = visible
+      .filter(row => row.dataset.headlineUnread === 'true')
+      .map(row => Number(row.dataset.articleId));
+    if (ids.length > 0) {
+      markRead.mutate({ ids, isRead: true }, { onSuccess: (r) => setLastMarked(r.ids) });
+    }
+    const atBottom = container.scrollTop + container.clientHeight >= container.scrollHeight - 1;
+    const last = visible[visible.length - 1];
+    if (atBottom) {
+      setReachedEnd(true);
+      return;
+    }
+    // 全体が見える行が 1 つも無い（行より表示領域が狭い）ときは 1 画面分だけ進める
+    // 切り捨てて、切れていた行が上端より上へ出ない側に丸める
+    container.scrollTop += Math.floor(last ? last.getBoundingClientRect().bottom - box.top : container.clientHeight);
+  }, [markRead, selectedId]);
+
   // Keyboard navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     const target = e.target as HTMLElement;
@@ -428,9 +508,20 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     // モーダルが開いている間は背後のリストを動かさない（矢印はモーダルのスクロールに使う）
     if (document.body.dataset.modalOpen) return;
 
-    const currentIndex = displayArticles.findIndex(a => a.id === selectedId);
+    const currentIndex = navItems.findIndex(a => a.id === selectedId);
 
     switch (e.key) {
+      case ' ': {
+        // 見出し表示の Space は「見えている行を既読にして次の画面へ」。
+        // リーダー側の Space スクロールはこのモードでは登録されない（spaceScroll=false）
+        if (!isHeadline || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) break;
+        e.preventDefault();
+        // 押しっぱなしのキーリピート（毎秒 30 回ほど）で画面を次々に既読にしないよう、
+        // 1 回の押下で 1 画面だけ進め、前の既読化の応答待ちの間も進めない
+        if (e.repeat || markRead.isPending) break;
+        advancePage();
+        break;
+      }
       case 'j':
       case 'ArrowDown': {
         e.preventDefault();
@@ -445,7 +536,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       }
       case 's': {
         if (selectedId != null) {
-          const article = displayArticles.find(a => a.id === selectedId);
+          const article = navItems.find(a => a.id === selectedId);
           if (article) updateArticle.mutate({ id: article.id, data: { is_saved: !article.is_saved } });
         }
         break;
@@ -453,7 +544,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       case 'o':
       case 'Enter': {
         if (selectedId != null) {
-          const article = displayArticles.find(a => a.id === selectedId);
+          const article = navItems.find(a => a.id === selectedId);
           if (article) window.open(article.url, '_blank');
         }
         break;
@@ -469,7 +560,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
         break;
       }
     }
-  }, [displayArticles, selectedId, updateArticle, queryClient, reloadPage]);
+  }, [navItems, selectedId, updateArticle, queryClient, reloadPage, isHeadline, advancePage, markRead.isPending]);
 
   useEffect(() => {
     window.addEventListener('keydown', handleKeyDown);
@@ -491,8 +582,9 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
 
   return (
     <div className="flex flex-1 min-w-0">
-      {/* Article list panel */}
-      <div className="w-full md:w-96 shrink-0 md:border-r border-gray-200 dark:border-gray-700 flex flex-col h-screen">
+      {/* Article list panel。モバイルは App の固定ヘッダー（pt-12）の分だけ低くしないと、
+          下端（見出し表示のページ送りバー）が画面外に出る */}
+      <div className={`w-full ${isHeadline ? 'md:w-[40rem]' : 'md:w-96'} shrink-0 md:border-r border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] md:h-screen`}>
         {/* Toolbar */}
         <div className="p-2 border-b border-gray-200 dark:border-gray-700 space-y-2">
           {isExtractFailedView ? (
@@ -570,8 +662,15 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                 <button onClick={() => onFilterChange({ ...filters, sort: 'date', order: 'asc' })} className={filterBtnClass(filters.order === 'asc')}>Old</button>
               </>
             )}
+            {headlineAvailable && (
+              <>
+                <span className="mx-0.5 text-gray-300 dark:text-gray-600">|</span>
+                <button onClick={() => changeListMode('card')} className={filterBtnClass(listMode === 'card')}>カード</button>
+                <button onClick={() => changeListMode('headline')} className={filterBtnClass(listMode === 'headline')}>見出し</button>
+              </>
+            )}
             <div className="flex-1" />
-            <span className="text-xs text-gray-400">{total}</span>
+            <span className="text-xs text-gray-400">{isHeadline ? headlineNav.length : total}</span>
             {selectedTag ? (
               <button
                 onClick={() => {
@@ -711,6 +810,16 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
           onTouchEnd={handleListTouchEnd}
           onTouchCancel={handleListTouchEnd}
         >
+          {isHeadline ? (
+            <>
+              {headlines.isLoading && <div className="flex justify-center p-6"><Spinner /></div>}
+              {!headlines.isLoading && headlineNav.length === 0 && (
+                <p className="p-4 text-sm text-gray-400">No articles found</p>
+              )}
+              <HeadlineList groups={headlineGroups} selectedId={selectedId} onSelect={setSelectedId} />
+            </>
+          ) : (
+          <>
           {isLoading && <div className="flex justify-center p-6"><Spinner /></div>}
           {!isLoading && articles.length === 0 && (
             <p className="p-4 text-sm text-gray-400">No articles found</p>
@@ -769,7 +878,44 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               {isFetchingNextPage ? <Spinner size="sm" /> : <span className="text-xs text-gray-400">Scroll for more</span>}
             </div>
           )}
+          </>
+          )}
         </div>
+
+        {/* 見出し表示のページ送りバー。スクロール領域の外に置く（行に重なると、
+            見えていない行まで「画面内」と判定して既読にしてしまうため） */}
+        {isHeadline && (
+          <div className="shrink-0 p-2 border-t border-gray-200 dark:border-gray-700 flex items-center gap-2 text-xs">
+            <button
+              onClick={advancePage}
+              disabled={markRead.isPending}
+              className="flex-1 px-3 py-2 rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              ✓ ここまで既読にして次へ <span className="opacity-70">(Space)</span>
+            </button>
+            <span className="text-gray-500 whitespace-nowrap">
+              {!reachedEnd
+                ? `未読 ${headlineUnread}`
+                : headlineUnread === 0
+                  ? 'すべて確認しました'
+                  // 手で飛ばした行が上に残っている。太字の行を探せば見落としが分かる
+                  : `末尾まで来ました（未読 ${headlineUnread}）`}
+            </span>
+            {lastMarked.length > 0 && (
+              <button
+                onClick={() => {
+                  markRead.mutate({ ids: lastMarked, isRead: false });
+                  setLastMarked([]);
+                  setReachedEnd(false);
+                }}
+                className="text-blue-500 hover:text-blue-700 whitespace-nowrap"
+              >
+                元に戻す ({lastMarked.length})
+              </button>
+            )}
+            {headlines.data?.truncated && <span className="text-amber-600 whitespace-nowrap">先頭 2000 件のみ</span>}
+          </div>
+        )}
       </div>
 
       {/* Reader panel */}
@@ -830,6 +976,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               onNext={hasNext ? handleNext : undefined}
               onSelect={handleSelect}
               scrollRef={readerScrollRef}
+              spaceScroll={!isHeadline}
             />
           </>
         ) : (

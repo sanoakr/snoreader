@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import * as api from '../api/client';
-import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ExtractAction, PaginatedArticles } from '../types';
+import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ExtractAction, GenreCount, HeadlinesResponse, PaginatedArticles } from '../types';
 
 const ARTICLES_LIMIT = 50;
 
@@ -16,6 +16,69 @@ export function useArticles(filters: ArticleFilters, freezeList = false) {
     refetchInterval: freezeList ? false : 60_000,
     staleTime: freezeList ? Infinity : undefined,
     refetchOnMount: freezeList ? false : true,
+  });
+}
+
+/** 見出し一覧と、取得時点のジャンル並び（GET /articles/genres）の組 */
+export type HeadlineSnapshot = HeadlinesResponse & { genreTree: GenreCount[] };
+
+/**
+ * 見出しスキャン表示のデータ。開いている間は再取得しない固定スナップショットにする
+ * （既読にした行が消えたり並びが変わったりすると、どこまで確認したか分からなくなるため）。
+ * 状態の変化は各ミューテーションが setQueriesData でこのキャッシュへ書き込む
+ */
+export function useHeadlines(filters: ArticleFilters, enabled: boolean) {
+  return useQuery({
+    queryKey: ['headlines', filters],
+    // ジャンルの並びも同じ時点のものを一緒に取って固定する。件数は既読化のたびに変わり、
+    // 0 件になったジャンルの行が「その他」へ移って一覧が組み変わってしまうため
+    queryFn: async (): Promise<HeadlineSnapshot> => {
+      const [headlines, genreTree] = await Promise.all([api.getHeadlines(filters), api.getGenreCounts()]);
+      return { ...headlines, genreTree };
+    },
+    enabled,
+    staleTime: Infinity,
+    // 別の絞り込みへ移ったら古いスナップショットは捨てる（戻ったときに最新を取り直す）
+    gcTime: 0,
+    refetchOnMount: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** 見出し・カード両方のキャッシュ上で、指定 id の記事に部分的な変更を当てる */
+function patchArticleCaches(
+  qc: ReturnType<typeof useQueryClient>,
+  ids: Set<number>,
+  patch: { is_read?: boolean; is_saved?: boolean },
+) {
+  qc.setQueriesData<HeadlinesResponse>({ queryKey: ['headlines'] }, (old) =>
+    old ? { ...old, items: old.items.map(h => ids.has(h.id) ? { ...h, ...patch } : h) } : old,
+  );
+  qc.setQueriesData<InfiniteData<PaginatedArticles>>({ queryKey: ['articles'] }, (old) =>
+    old ? {
+      ...old,
+      pages: old.pages.map(page => ({
+        ...page,
+        items: page.items.map(a => ids.has(a.id) ? { ...a, ...patch } : a),
+      })),
+    } : old,
+  );
+}
+
+export function useMarkRead() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ ids, isRead }: { ids: number[]; isRead: boolean }) => api.markRead(ids, isRead),
+    onSuccess: (result, { isRead }) => {
+      patchArticleCaches(qc, new Set(result.ids), { is_read: isRead });
+      for (const id of result.ids) {
+        qc.setQueryData<ArticleDetail>(['article', id], (old) => old ? { ...old, is_read: isRead } : old);
+      }
+      qc.invalidateQueries({ queryKey: ['feeds'] });
+      qc.invalidateQueries({ queryKey: ['genre-counts'] });
+      qc.invalidateQueries({ queryKey: ['recommended-count'] });
+      qc.invalidateQueries({ queryKey: ['unrecommended-count'] });
+    },
   });
 }
 
@@ -39,6 +102,13 @@ export function useUpdateArticle() {
           };
         },
       );
+      // 見出しスキャン表示の行も、リーダーで開いて既読になった時点で薄くする
+      qc.setQueriesData<HeadlinesResponse>({ queryKey: ['headlines'] }, (old) =>
+        old ? {
+          ...old,
+          items: old.items.map(h => h.id === id ? { ...h, is_read: result.is_read, is_saved: result.is_saved } : h),
+        } : old,
+      );
       qc.invalidateQueries({ queryKey: ['feeds'] });
       qc.invalidateQueries({ queryKey: ['recommended-count'] });
       qc.invalidateQueries({ queryKey: ['unrecommended-count'] });
@@ -60,6 +130,7 @@ export function useMarkAllRead() {
     mutationFn: (body: { feed_id?: number; genre?: string; genre_exact?: boolean } = {}) => api.markAllRead(body),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['articles'] });
+      qc.invalidateQueries({ queryKey: ['headlines'] });
       qc.invalidateQueries({ queryKey: ['feeds'] });
       qc.invalidateQueries({ queryKey: ['recommended-count'] });
       qc.invalidateQueries({ queryKey: ['unrecommended-count'] });
@@ -204,6 +275,9 @@ function useInvalidateAfterBulk() {
   const qc = useQueryClient();
   return () => {
     qc.invalidateQueries({ queryKey: ['articles'] });
+    // 見出し表示のスナップショットも取り直す。残すと非表示にした行が未読（太字）のまま残り、
+    // mark-read は非表示記事を飛ばすので、その行は二度と既読にならない
+    qc.invalidateQueries({ queryKey: ['headlines'] });
     qc.invalidateQueries({ queryKey: ['genre-counts'] });
     qc.invalidateQueries({ queryKey: ['feeds'] });
     qc.invalidateQueries({ queryKey: ['recommended-count'] });

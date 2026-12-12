@@ -1,4 +1,4 @@
-import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ChatResponse, ChatSuggestionsResponse, ExcludePattern, ExtractAction, Feed, GenreCount, GenreDef, PaginatedArticles, SplitSuggestion, SubscribedHosts, Tag, TagSuggestion } from '../types';
+import type { Article, ArticleDetail, ArticleFilters, ChatMessage, ChatResponse, ChatSuggestionsResponse, ExcludePattern, ExtractAction, Feed, GenreCount, GenreDef, HeadlinesResponse, PaginatedArticles, SplitSuggestion, SubscribedHosts, Tag, TagSuggestion } from '../types';
 
 const BASE = '/api';
 
@@ -82,6 +82,27 @@ export function getArticles(
   params.set('offset', String(offset));
   params.set('limit', String(limit));
   return fetchJSON(`${BASE}/articles?${params}`);
+}
+
+/** 見出しスキャン表示用。ページ分割せず、条件に合う記事を列だけで一括して返す */
+export function getHeadlines(filters: ArticleFilters = {}): Promise<HeadlinesResponse> {
+  const params = new URLSearchParams();
+  if (filters.feed_id != null) params.set('feed_id', String(filters.feed_id));
+  if (filters.is_read != null) params.set('is_read', String(filters.is_read));
+  if (filters.tag_id != null) params.set('tag_id', String(filters.tag_id));
+  if (filters.untagged) params.set('untagged', 'true');
+  if (filters.genre) params.set('genre', filters.genre);
+  if (filters.genre_exact) params.set('genre_exact', 'true');
+  return fetchJSON(`${BASE}/articles/headlines?${params}`);
+}
+
+/** id 指定で既読・未読を切り替える。ids は実際に値が変わった記事だけ（Undo 用） */
+export function markRead(ids: number[], isRead: boolean): Promise<{ updated: number; ids: number[] }> {
+  return fetchJSON(`${BASE}/articles/mark-read`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, is_read: isRead }),
+  });
 }
 
 export function getArticle(id: number): Promise<ArticleDetail> {

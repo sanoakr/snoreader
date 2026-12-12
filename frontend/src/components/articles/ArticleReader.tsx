@@ -104,9 +104,11 @@ interface Props {
   onNext?: () => void;
   onSelect?: (id: number) => void;
   scrollRef?: React.RefObject<HTMLDivElement | null>;
+  /** false のとき Space で本文をスクロールしない（見出し表示では Space をページ送りに使う） */
+  spaceScroll?: boolean;
 }
 
-export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef }: Props) {
+export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef, spaceScroll = true }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const touchStartX = useRef(0);
   const touchStartY = useRef(0);
@@ -160,6 +162,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
 
   // Space / Shift+Space scrolls the article pane regardless of focus
   useEffect(() => {
+    if (!spaceScroll) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key !== ' ') return;
       const target = e.target as HTMLElement;
@@ -171,7 +174,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [spaceScroll]);
 
   // GIF プレースホルダのタップで実物に差し替える。本文は innerHTML なので
   // KaTeX と同様にコンテナ側のイベント委譲で拾う

@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, HttpUrl, field_validator
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
 # --- Tag ---
@@ -260,6 +260,31 @@ class PaginatedArticles(BaseModel):
     total: int
     offset: int
     limit: int
+
+
+# --- Headline scan ---
+
+# 見出しスキャン表示 1 行分。本文・概要は持たない（一覧を一括で返すため軽く保つ）
+class HeadlineOut(BaseModel):
+    id: int
+    title: str
+    url: str
+    feed_title: str | None
+    published_at: str | None
+    genre: str | None
+    is_read: bool
+    is_saved: bool
+
+
+class HeadlinesResponse(BaseModel):
+    items: list[HeadlineOut]
+    # 上限で切り詰めたとき True。UI は「先頭 N 件のみ」と出す
+    truncated: bool
+
+
+class MarkReadRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=2000)
+    is_read: bool = True
 
 
 # --- Chat ---
