@@ -30,11 +30,11 @@ export function HeadlineList({ groups, selectedId, onSelect }: Props) {
                 key={h.id}
                 data-article-id={h.id}
                 onClick={() => onSelect(h.id)}
-                className={`flex items-start gap-2 px-3 py-0.5 cursor-pointer text-sm border-b border-gray-50 dark:border-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800/50 ${
+                className={`flex items-start gap-2 px-3 py-1.5 cursor-pointer text-[15px] border-b border-gray-50 dark:border-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800/50 ${
                   h.id === selectedId ? 'bg-blue-50 dark:bg-blue-900/20' : ''
                 } ${h.is_read ? 'opacity-50' : ''}`}
               >
-                <span className={`flex-1 min-w-0 break-words leading-snug ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
+                <span className={`flex-1 min-w-0 break-words leading-normal ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
                   {h.title}
                   <span className="ml-1.5 text-xs font-normal text-gray-400">
                     ─ {h.feed_title} · {timeAgo(h.published_at)}

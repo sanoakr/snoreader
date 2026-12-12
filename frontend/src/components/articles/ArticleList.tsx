@@ -31,6 +31,21 @@ const NEXT_PAGE_LOOKAHEAD = 5;
 
 // 一覧の表示形式（カード / 見出し）を端末ごとに覚えておくキー
 const LIST_MODE_KEY = 'snoreader_list_mode';
+// PC の見出し表示で、上段（見出し）が画面の高さに占める割合。区切りのドラッグで変え、端末ごとに覚える
+const HEADLINE_SPLIT_KEY = 'snoreader_headline_split';
+const HEADLINE_SPLIT_DEFAULT = 0.6;
+// どちらかが潰れて使えなくならないよう、上段・下段とも最低これだけ残す
+const HEADLINE_SPLIT_MIN = 0.2;
+const HEADLINE_SPLIT_MAX = 0.85;
+// 上段を縮めても、ツールバーとページ送りバーを除いた一覧部分にこれだけは残す（見出し 3〜4 行分）
+const HEADLINE_LIST_MIN_PX = 100;
+
+const clampSplit = (v: number) => Math.min(HEADLINE_SPLIT_MAX, Math.max(HEADLINE_SPLIT_MIN, v));
+
+function loadHeadlineSplit(): number {
+  const v = Number(localStorage.getItem(HEADLINE_SPLIT_KEY));
+  return Number.isFinite(v) && v > 0 ? clampSplit(v) : HEADLINE_SPLIT_DEFAULT;
+}
 type ListMode = 'card' | 'headline';
 
 // 前後移動・保存・元記事を開く操作に必要な最小限の項目。カードと見出しの両方が満たす
@@ -75,6 +90,37 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const [listMode, setListMode] = useState<ListMode>(
     () => (localStorage.getItem(LIST_MODE_KEY) === 'headline' ? 'headline' : 'card'),
   );
+  const [headlineSplit, setHeadlineSplit] = useState(loadHeadlineSplit);
+  const listPaneRef = useRef<HTMLDivElement>(null);
+  // 区切りのドラッグ。上段の高さが変わると一覧の ResizeObserver が件数を測り直す
+  const handleSplitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    const pane = listPaneRef.current;
+    const top = pane?.getBoundingClientRect().top ?? 0;
+    // ツールバーとページ送りバーの高さ。上段をこれ以下に縮めると見出しが 1 行も収まらない
+    const chrome = pane && listRef.current ? pane.offsetHeight - listRef.current.clientHeight : 0;
+    let latest = headlineSplit;
+    const onMove = (ev: PointerEvent) => {
+      const minFrac = (top + chrome + HEADLINE_LIST_MIN_PX) / window.innerHeight;
+      latest = clampSplit(Math.max(minFrac, (ev.clientY - top) / window.innerHeight));
+      setHeadlineSplit(latest);
+    };
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      localStorage.setItem(HEADLINE_SPLIT_KEY, String(latest));
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  };
+  const resetHeadlineSplit = () => {
+    setHeadlineSplit(HEADLINE_SPLIT_DEFAULT);
+    localStorage.removeItem(HEADLINE_SPLIT_KEY);
+  };
   const changeListMode = (mode: ListMode) => {
     setListMode(mode);
     localStorage.setItem(LIST_MODE_KEY, mode);
@@ -645,9 +691,13 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     <div className={`flex flex-1 min-w-0 ${isHeadline ? 'md:flex-col md:h-screen' : ''}`}>
       {/* Article list panel。モバイルは App の固定ヘッダー（pt-12）の分だけ低くしないと、
           下端（見出し表示のページ送りバー）が画面外に出る */}
-      <div className={`w-full shrink-0 border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] ${
-        isHeadline ? 'md:h-[60vh] md:border-b' : 'md:w-96 md:h-screen md:border-r'
-      }`}>
+      <div
+        ref={listPaneRef}
+        style={{ '--headline-split': `${headlineSplit * 100}vh` } as React.CSSProperties}
+        className={`w-full shrink-0 border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] ${
+          isHeadline ? 'md:h-[var(--headline-split)]' : 'md:w-96 md:h-screen md:border-r'
+        }`}
+      >
         {/* Toolbar */}
         <div className="p-2 border-b border-gray-200 dark:border-gray-700 space-y-2">
           {isExtractFailedView ? (
@@ -988,6 +1038,18 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
           </div>
         )}
       </div>
+
+      {/* PC の見出し表示の上下の区切り。ドラッグで高さを変え、ダブルクリックで既定に戻す */}
+      {isHeadline && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          title="ドラッグで見出しと本文の高さを変更（ダブルクリックで戻す）"
+          onPointerDown={handleSplitPointerDown}
+          onDoubleClick={resetHeadlineSplit}
+          className="hidden md:block shrink-0 h-1.5 cursor-row-resize touch-none bg-gray-200 dark:bg-gray-700 hover:bg-blue-400 active:bg-blue-500"
+        />
+      )}
 
       {/* Reader panel */}
       <div className={`flex-1 min-w-0 ${isHeadline ? 'md:min-h-0' : ''} ${selectedId ? 'fixed inset-0 z-20 bg-white dark:bg-gray-950 md:relative md:z-auto' : 'hidden md:block'}`}>
