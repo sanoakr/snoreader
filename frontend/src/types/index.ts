@@ -49,6 +49,23 @@ export interface GenreCount {
   children: GenreCount[];
 }
 
+/** 見出しスキャン表示 1 行分（GET /articles/headlines） */
+export interface Headline {
+  id: number;
+  title: string;
+  feed_title: string | null;
+  published_at: string | null;
+  genre: string | null;
+  is_read: boolean;
+  is_saved: boolean;
+}
+
+export interface HeadlinesResponse {
+  items: Headline[];
+  /** 上限（2000 件）で切り詰めたとき true */
+  truncated: boolean;
+}
+
 export interface GenreRuleDef {
   id: number;
   tag: string;
