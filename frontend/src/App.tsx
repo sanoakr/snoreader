@@ -97,7 +97,9 @@ function AppInner() {
 
   const handleFilterChange = (f: ArticleFilters) => {
     if (filtersKey(f) === filtersKey(filters)) {
+      // 同じ項目の押し直しは「更新して」の意思表示。見出しのスナップショット（固定）も取り直す
       queryClient.invalidateQueries({ queryKey: ['articles'] });
+      queryClient.invalidateQueries({ queryKey: ['headlines'] });
     } else {
       setFilters(f);
     }

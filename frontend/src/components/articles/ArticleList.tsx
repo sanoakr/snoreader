@@ -284,10 +284,12 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     setMarkError(false);
   }, [filters, searchQuery, isHeadline]);
 
+  // 表示中の一覧の件数。見出し表示ではカード用クエリが無効（total は 0）なので見出しの件数を使う
+  const viewTotal = isHeadline ? headlineAll.length : total;
   // Report current view total to the parent (used by the mobile header)
   useEffect(() => {
-    onTotalChange?.(total);
-  }, [total, onTotalChange]);
+    onTotalChange?.(viewTotal);
+  }, [viewTotal, onTotalChange]);
 
   // Auto-select the first article when the article list loads after a filter change.
   // モバイルでは Reader が画面を覆ってしまうため、ユーザーの明示的なタップまで
@@ -594,11 +596,13 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   return (
     <div className="flex flex-1 min-w-0">
       {/* Article list panel。モバイルは App の固定ヘッダー（pt-12）の分だけ低くしないと、
-          下端（見出し表示のページ送りバー）が画面外に出る */}
+          下端（見出し表示の状態バー）が画面外に出る */}
       <div
         className={`w-full shrink-0 border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] md:h-screen md:border-r ${
-          // 見出しは 1 行ぶんの説明も付くので、カードより少し広くする
-          isHeadline ? 'md:w-[28rem]' : 'md:w-96'
+          // 見出しは 1 行ぶんの説明も付くので広めにする。幅は見出し・カード・検索で揃える
+          // （検索の入力中や Saved との行き来でペインの幅が跳ねないように）。
+          // 中くらいの幅（iPad 縦など）ではリーダーを残すため lg 以上でだけ広げる
+          'md:w-96 lg:w-[28rem]'
         }`}
       >
         {/* Toolbar */}
@@ -679,7 +683,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               </>
             )}
             <div className="flex-1" />
-            <span className="text-xs text-gray-400">{isHeadline ? headlineAll.length : total}</span>
+            <span className="text-xs text-gray-400">{viewTotal}</span>
             {selectedTag ? (
               <button
                 onClick={() => {
