@@ -108,6 +108,18 @@ async def lifespan(app: FastAPI):
                 await conn.execute(
                     text(f"ALTER TABLE articles ADD COLUMN {reference_col} TEXT")
                 )
+        for gist_col, gist_decl in (
+            ("gist", "TEXT"),
+            ("story_id", "INTEGER REFERENCES stories(id) ON DELETE SET NULL"),
+            ("gist_version", "TEXT"),
+        ):
+            if gist_col not in existing_article_cols:
+                await conn.execute(
+                    text(f"ALTER TABLE articles ADD COLUMN {gist_col} {gist_decl}")
+                )
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS idx_articles_story_id ON articles(story_id)")
+        )
         await conn.execute(
             text("CREATE INDEX IF NOT EXISTS idx_articles_genre ON articles(genre)")
         )
