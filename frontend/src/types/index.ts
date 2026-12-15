@@ -59,6 +59,13 @@ export interface Headline {
   genre: string | null;
   is_read: boolean;
   is_saved: boolean;
+  /** 判断用の 1 行（未生成は null） */
+  gist: string | null;
+  /** タップで開く要約全体 */
+  ai_summary: string | null;
+  /** 同じ話題の束への所属と、その話題名 */
+  story_id: number | null;
+  story_label: string | null;
 }
 
 export interface HeadlinesResponse {

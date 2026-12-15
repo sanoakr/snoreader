@@ -25,7 +25,7 @@ HEADLINES_MAX = 2000
 
 from app.config import settings
 from app.database import get_session
-from app.models import Article, ArticleTag, Feed, Genre, Tag
+from app.models import Article, ArticleTag, Feed, Genre, Story, Tag
 from app.schemas import (
     ArticleChatRequest,
     ArticleChatResponse,
@@ -209,8 +209,13 @@ async def get_headlines(
             Article.genre,
             Article.is_read,
             Article.is_saved,
+            Article.gist,
+            Article.ai_summary,
+            Article.story_id,
+            Story.label.label("story_label"),
         )
         .join(Feed)
+        .outerjoin(Story, Story.id == Article.story_id)
         .where(Article.dismissed_at.is_(None))
     )
     if feed_id is not None:

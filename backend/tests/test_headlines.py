@@ -93,8 +93,37 @@ async def test_headlines_returns_light_rows_excluding_dismissed(client: AsyncCli
     assert [i["title"] for i in body["items"]] == ["new", "old"]
     assert set(body["items"][0]) == {
         "id", "title", "url", "feed_title", "published_at", "genre", "is_read", "is_saved",
+        "gist", "ai_summary", "story_id", "story_label",
     }
     assert body["items"][0]["feed_title"] == "Test Feed"
+
+
+@pytest.mark.asyncio
+async def test_headlines_include_gist_and_story_label(client: AsyncClient) -> None:
+    from app.database import async_session
+    from app.models import Story
+
+    async with async_session() as session:
+        story = Story(label="ヨドバシ情報流出")
+        session.add(story)
+        await session.commit()
+        story_id = story.id
+
+    await _seed([
+        {"title": "束あり", "published_at": "2026-12-02T00:00:00+00:00", "gist": "判断用の1行",
+         "ai_summary": "・要約", "story_id": story_id},
+        {"title": "束なし", "published_at": "2026-12-01T00:00:00+00:00"},
+    ])
+
+    items = (await client.get("/api/articles/headlines")).json()["items"]
+    bundled, plain = items
+    assert bundled["gist"] == "判断用の1行"
+    assert bundled["ai_summary"] == "・要約"
+    assert bundled["story_id"] == story_id
+    assert bundled["story_label"] == "ヨドバシ情報流出"
+    assert plain["gist"] is None
+    assert plain["story_id"] is None
+    assert plain["story_label"] is None
 
 
 @pytest.mark.asyncio

@@ -106,6 +106,14 @@ class Article(Base):
     reference_summary_at: Mapped[str | None] = mapped_column(String, nullable=True)
     reference_summary_version: Mapped[str | None] = mapped_column(String, nullable=True)
     reference_basis: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 見出し表示用の判断材料 1 行（gist_writer）と、同じ話題の束（stories）への所属。
+    # 一度決めた束は組み替えない（読んでいる最中に並びが変わらないように）。
+    # gist_version は書いたプロンプトの版で、これが変わっても作り直さない
+    gist: Mapped[str | None] = mapped_column(Text, nullable=True)
+    story_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("stories.id", ondelete="SET NULL"), nullable=True
+    )
+    gist_version: Mapped[str | None] = mapped_column(String, nullable=True)
 
     feed: Mapped["Feed"] = relationship(back_populates="articles")
     tags: Mapped[list["Tag"]] = relationship(secondary="article_tags", back_populates="articles")
@@ -209,3 +217,19 @@ class ArticleTag(Base):
     tag_id: Mapped[int] = mapped_column(Integer, ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True)
     is_auto: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[str] = mapped_column(String, default=_utcnow)
+
+
+class Story(Base):
+    """同じ出来事・案件についての記事の束。続報や別媒体の報道も同じ束に入る。
+
+    候補探しは所属記事の現在のジャンルから引くので、genre は参考値（作成時のもの）で更新しない。
+    """
+
+    __tablename__ = "stories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    genre: Mapped[str | None] = mapped_column(String, nullable=True)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[str] = mapped_column(String, default=_utcnow)
+    # 所属記事のうち一番新しいものの時刻
+    last_article_at: Mapped[str | None] = mapped_column(String, nullable=True)
