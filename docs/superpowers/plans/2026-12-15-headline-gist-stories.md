@@ -299,9 +299,4 @@
 - [ ] **Step 4: Production (ask the owner before running).**
   1. `make deploy`, then `launchctl kickstart -k`, and confirm the new PID and `http://localhost:8000/api/feeds`.
   2. Watch the logs for Phase 5 progress, and count gists with `select count(*) from articles where gist is not null`.
-- [ ] **Step 5: Turn off feed digest (owner's request, ask before running).**
-  - Set `digest_interval_hours` to null on feeds 18 (IT連携マップ) and 19 (JP Incident Monitor) through `PATCH /api/feeds/{id}`, or the owner uses the 📰 toggle.
-  - Feed 18 has 1 staged item left; `feed_digest.DEFAULT_DIGEST_HOURS` flushes it.
-  - Tell the owner that from then on these feeds deliver individual articles. Feed 19 staged 1,034 entries since 2026-11-30, about 65/day, so unread inflow rises accordingly.
-  - The digest code stays in place, so it can be re-enabled.
-  - Update the memory note `project_feed_digest.md`.
+- [x] **Step 5: Feed digest stays ON (owner's decision, 2026-12-15).** The owner chose *not* to turn off the digest for feeds 18 and 19. Consequence handled in code: Phase 5 skips articles whose guid starts with `DIGEST_GUID_PREFIX` (digest articles are link lists, so a gist or a bundle means nothing).

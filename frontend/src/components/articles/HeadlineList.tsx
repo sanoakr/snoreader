@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import { useUpdateArticle } from '../../hooks/useArticles';
 import type { Headline } from '../../types';
 import type { HeadlineGroup } from './headlineGroups';
@@ -14,6 +14,9 @@ interface Props {
   /** 話題の束の「この件を既読」。既読にする id（未読で印のないメンバー）を渡す */
   onMarkStoryRead: (ids: number[]) => void;
 }
+
+// これ以上のメンバーがいる束は、先頭のボタンが画面の外に出うるので末尾にも既読ボタンを置く
+const LONG_STORY_MEMBERS = 3;
 
 // 要約の箇条書きの先頭記号（「・」「-」「*」）
 const BULLET = /^[・\-*•]\s*/;
@@ -32,10 +35,14 @@ interface RowProps {
   onSelect: (id: number) => void;
   onToggleCheck: (id: number) => void;
   onToggleExpand: (id: number) => void;
+  onToggleSave: (id: number, isSaved: boolean) => void;
 }
 
-function HeadlineRow({ h, selected, checked, expanded, onSelect, onToggleCheck, onToggleExpand }: RowProps) {
-  const updateArticle = useUpdateArticle();
+// 600 行以上を並べるので、チェックや展開の切り替えで他の行まで描き直さないよう memo にする
+// （props はどれも同一性が安定している: 行ごとに変わるのは h / selected / checked / expanded だけ）
+const HeadlineRow = memo(function HeadlineRow({
+  h, selected, checked, expanded, onSelect, onToggleCheck, onToggleExpand, onToggleSave,
+}: RowProps) {
   const gist = h.gist ?? fallbackGist(h);
   const isFallback = h.gist == null && gist != null;
 
@@ -47,17 +54,23 @@ function HeadlineRow({ h, selected, checked, expanded, onSelect, onToggleCheck, 
         selected ? 'bg-blue-50 dark:bg-blue-900/20' : ''
       } ${h.is_read ? 'opacity-50' : ''}`}
     >
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={() => onToggleCheck(h.id)}
+      {/* 指で押せるよう、見た目（20px）より広い押下範囲をラベルに持たせる */}
+      <label
         onClick={(e) => e.stopPropagation()}
         // クリックでフォーカスを取らない（取ると次の Space でチェックも動いてしまう）
         onMouseDown={(e) => e.preventDefault()}
-        disabled={h.is_read}
-        title="後で読む（既読にせず未読のまま残す）"
-        className="mt-1 shrink-0 h-4 w-4 accent-blue-600"
-      />
+        className="-m-2 shrink-0 cursor-pointer p-2"
+      >
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={() => onToggleCheck(h.id)}
+          disabled={h.is_read}
+          aria-label={`後で読む: ${h.title}`}
+          title="後で読む（既読にせず未読のまま残す）"
+          className="block h-5 w-5 accent-blue-600"
+        />
+      </label>
       <div className="flex-1 min-w-0 text-[15px]">
         <div className={`break-words leading-normal ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
           {h.title}
@@ -86,7 +99,7 @@ function HeadlineRow({ h, selected, checked, expanded, onSelect, onToggleCheck, 
       <button
         onClick={(e) => {
           e.stopPropagation();
-          updateArticle.mutate({ id: h.id, data: { is_saved: !h.is_saved } });
+          onToggleSave(h.id, !h.is_saved);
         }}
         className={`shrink-0 leading-none ${h.is_saved ? 'text-yellow-500' : 'text-gray-300 hover:text-yellow-400'}`}
         title={h.is_saved ? 'Unsave' : 'Save'}
@@ -95,7 +108,7 @@ function HeadlineRow({ h, selected, checked, expanded, onSelect, onToggleCheck, 
       </button>
     </div>
   );
-}
+});
 
 /**
  * 見出しスキャン表示。ジャンル別に、1 記事 1 行（タイトル + 判断用の 1 行）で並べる。
@@ -103,13 +116,20 @@ function HeadlineRow({ h, selected, checked, expanded, onSelect, onToggleCheck, 
  */
 export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCheck, onMarkStoryRead }: Props) {
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
-  const toggleExpand = (id: number) =>
+  const toggleExpand = useCallback((id: number) => {
     setExpanded(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
+  }, []);
+  // ★ の更新用ミューテーションは行ごとではなく 1 つだけ持つ（行ごとに持つと数百のオブザーバーになる）
+  const { mutate: updateArticle } = useUpdateArticle();
+  const toggleSave = useCallback(
+    (id: number, isSaved: boolean) => updateArticle({ id, data: { is_saved: isSaved } }),
+    [updateArticle],
+  );
 
   const renderRow = (h: Headline) => (
     <HeadlineRow
@@ -121,7 +141,20 @@ export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCh
       onSelect={onSelect}
       onToggleCheck={onToggleCheck}
       onToggleExpand={toggleExpand}
+      onToggleSave={toggleSave}
     />
+  );
+
+  const readStoryButton = (markable: number[]) => (
+    <button
+      type="button"
+      onClick={() => onMarkStoryRead(markable)}
+      onMouseDown={(e) => e.preventDefault()}
+      disabled={markable.length === 0}
+      className="shrink-0 rounded bg-gray-100 dark:bg-gray-800 px-2 py-1 text-xs font-normal hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-40"
+    >
+      この件を既読
+    </button>
   );
 
   return (
@@ -142,19 +175,15 @@ export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCh
                     ■ {entry.label}
                     <span className="ml-1 text-xs font-normal text-gray-400">（{entry.items.length}件）</span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onMarkStoryRead(markable)}
-                    onMouseDown={(e) => e.preventDefault()}
-                    disabled={markable.length === 0}
-                    className="shrink-0 rounded bg-gray-100 dark:bg-gray-800 px-2 py-1 text-xs font-normal hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-40"
-                  >
-                    この件を既読
-                  </button>
+                  {readStoryButton(markable)}
                 </div>
                 <div className="ml-4 border-l-2 border-gray-200 dark:border-gray-700">
                   {entry.items.map(renderRow)}
                 </div>
+                {/* 長い束は先頭のボタンが画面の外になるので、末尾にも同じボタンを置く */}
+                {entry.items.length >= LONG_STORY_MEMBERS && (
+                  <div className="flex justify-end px-3 py-1.5">{readStoryButton(markable)}</div>
+                )}
               </div>
             );
           })}
