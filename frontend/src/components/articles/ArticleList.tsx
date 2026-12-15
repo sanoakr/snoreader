@@ -29,25 +29,6 @@ const EXTRACT_STATUS_COLOR: Record<string, string> = {
 // 選択位置が読み込み済みリストの終端からこの件数以内に入ったら次ページを取得する
 const NEXT_PAGE_LOOKAHEAD = 5;
 
-// 一覧の表示形式（カード / 見出し）を端末ごとに覚えておくキー
-const LIST_MODE_KEY = 'snoreader_list_mode';
-// PC の見出し表示で、上段（見出し）が画面の高さに占める割合。区切りのドラッグで変え、端末ごとに覚える
-const HEADLINE_SPLIT_KEY = 'snoreader_headline_split';
-const HEADLINE_SPLIT_DEFAULT = 0.6;
-// どちらかが潰れて使えなくならないよう、上段・下段とも最低これだけ残す
-const HEADLINE_SPLIT_MIN = 0.2;
-const HEADLINE_SPLIT_MAX = 0.85;
-// 上段を縮めても、ツールバーとページ送りバーを除いた一覧部分にこれだけは残す（見出し 3〜4 行分）
-const HEADLINE_LIST_MIN_PX = 100;
-
-const clampSplit = (v: number) => Math.min(HEADLINE_SPLIT_MAX, Math.max(HEADLINE_SPLIT_MIN, v));
-
-function loadHeadlineSplit(): number {
-  const v = Number(localStorage.getItem(HEADLINE_SPLIT_KEY));
-  return Number.isFinite(v) && v > 0 ? clampSplit(v) : HEADLINE_SPLIT_DEFAULT;
-}
-type ListMode = 'card' | 'headline';
-
 // 前後移動・保存・元記事を開く操作に必要な最小限の項目。カードと見出しの両方が満たす
 type NavItem = Pick<Article, 'id' | 'url' | 'is_saved'>;
 
@@ -96,46 +77,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   // する「飛び元」記事 ID。リスト内の記事を開いている間は null。
   const [anchorId, setAnchorId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [listMode, setListMode] = useState<ListMode>(
-    () => (localStorage.getItem(LIST_MODE_KEY) === 'headline' ? 'headline' : 'card'),
-  );
-  const [headlineSplit, setHeadlineSplit] = useState(loadHeadlineSplit);
-  const listPaneRef = useRef<HTMLDivElement>(null);
-  // 区切りのドラッグ。上段の高さが変わると一覧の ResizeObserver が件数を測り直す
-  const handleSplitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const handle = e.currentTarget;
-    handle.setPointerCapture(e.pointerId);
-    const pane = listPaneRef.current;
-    const top = pane?.getBoundingClientRect().top ?? 0;
-    // ツールバーとページ送りバーの高さ。上段をこれ以下に縮めると見出しが 1 行も収まらない
-    const chrome = pane && listRef.current ? pane.offsetHeight - listRef.current.clientHeight : 0;
-    let latest = headlineSplit;
-    const onMove = (ev: PointerEvent) => {
-      const minFrac = (top + chrome + HEADLINE_LIST_MIN_PX) / window.innerHeight;
-      latest = clampSplit(Math.max(minFrac, (ev.clientY - top) / window.innerHeight));
-      setHeadlineSplit(latest);
-    };
-    const onUp = () => {
-      handle.removeEventListener('pointermove', onMove);
-      handle.removeEventListener('pointerup', onUp);
-      handle.removeEventListener('pointercancel', onUp);
-      localStorage.setItem(HEADLINE_SPLIT_KEY, String(latest));
-    };
-    handle.addEventListener('pointermove', onMove);
-    handle.addEventListener('pointerup', onUp);
-    handle.addEventListener('pointercancel', onUp);
-  };
-  const resetHeadlineSplit = () => {
-    setHeadlineSplit(HEADLINE_SPLIT_DEFAULT);
-    localStorage.removeItem(HEADLINE_SPLIT_KEY);
-  };
-  const changeListMode = (mode: ListMode) => {
-    setListMode(mode);
-    localStorage.setItem(LIST_MODE_KEY, mode);
-    // 見出し表示に入り直したら、前回のスナップショットではなく最新の未読を出す
-    if (mode === 'headline') queryClient.invalidateQueries({ queryKey: ['headlines'] });
-  };
   const searchRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -145,10 +86,11 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const isExtractFailedView = !!filters.extract_failed;
   const isUnreadView = filters.is_read === false && !isExtractFailedView;
   const isSearching = searchQuery.length > 0;
-  // 見出しスキャン表示は通常の一覧だけで使う（推薦・保存・非表示・取得失敗・検索中はカード）
+  // 通常の一覧（All / Unread / Read・フィード・ジャンル・タグ）は常に見出し一覧で出す。
+  // 推薦・保存・非表示・取得失敗・検索中は見出し版が無い（ジャンル別の全件取得が前提）のでカード
   const headlineAvailable = !filters.recommended && !filters.unrecommended && !filters.is_saved
     && !filters.dismissed && !isExtractFailedView && !isSearching;
-  const isHeadline = listMode === 'headline' && headlineAvailable;
+  const isHeadline = headlineAvailable;
   const {
     data,
     fetchNextPage,
@@ -342,10 +284,12 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     setMarkError(false);
   }, [filters, searchQuery, isHeadline]);
 
+  // 表示中の一覧の件数。見出し表示ではカード用クエリが無効（total は 0）なので見出しの件数を使う
+  const viewTotal = isHeadline ? headlineAll.length : total;
   // Report current view total to the parent (used by the mobile header)
   useEffect(() => {
-    onTotalChange?.(total);
-  }, [total, onTotalChange]);
+    onTotalChange?.(viewTotal);
+  }, [viewTotal, onTotalChange]);
 
   // Auto-select the first article when the article list loads after a filter change.
   // モバイルでは Reader が画面を覆ってしまうため、ユーザーの明示的なタップまで
@@ -650,15 +594,15 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     `px-2 py-1 text-xs rounded ${active ? 'bg-gray-800 text-white dark:bg-gray-200 dark:text-gray-900' : 'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'}`;
 
   return (
-    // PC の見出し表示は上下分割（見出しは横に長いので一覧を上に全幅で、リーダーを下に置く）
-    <div className={`flex flex-1 min-w-0 ${isHeadline ? 'md:flex-col md:h-screen' : ''}`}>
+    <div className="flex flex-1 min-w-0">
       {/* Article list panel。モバイルは App の固定ヘッダー（pt-12）の分だけ低くしないと、
-          下端（見出し表示のページ送りバー）が画面外に出る */}
+          下端（見出し表示の状態バー）が画面外に出る */}
       <div
-        ref={listPaneRef}
-        style={{ '--headline-split': `${headlineSplit * 100}vh` } as React.CSSProperties}
-        className={`w-full shrink-0 border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] ${
-          isHeadline ? 'md:h-[var(--headline-split)]' : 'md:w-96 md:h-screen md:border-r'
+        className={`w-full shrink-0 border-gray-200 dark:border-gray-700 flex flex-col h-[calc(100dvh-3rem)] md:h-screen md:border-r ${
+          // 見出しは 1 行ぶんの説明も付くので広めにする。幅は見出し・カード・検索で揃える
+          // （検索の入力中や Saved との行き来でペインの幅が跳ねないように）。
+          // 中くらいの幅（iPad 縦など）ではリーダーを残すため lg 以上でだけ広げる
+          'md:w-96 lg:w-[28rem]'
         }`}
       >
         {/* Toolbar */}
@@ -738,15 +682,8 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                 <button onClick={() => onFilterChange({ ...filters, sort: 'date', order: 'asc' })} className={filterBtnClass(filters.order === 'asc')}>Old</button>
               </>
             )}
-            {headlineAvailable && (
-              <>
-                <span className="mx-0.5 text-gray-300 dark:text-gray-600">|</span>
-                <button onClick={() => changeListMode('card')} className={filterBtnClass(listMode === 'card')}>カード</button>
-                <button onClick={() => changeListMode('headline')} className={filterBtnClass(listMode === 'headline')}>見出し</button>
-              </>
-            )}
             <div className="flex-1" />
-            <span className="text-xs text-gray-400">{isHeadline ? headlineAll.length : total}</span>
+            <span className="text-xs text-gray-400">{viewTotal}</span>
             {selectedTag ? (
               <button
                 onClick={() => {
@@ -1009,20 +946,8 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
         )}
       </div>
 
-      {/* PC の見出し表示の上下の区切り。ドラッグで高さを変え、ダブルクリックで既定に戻す */}
-      {isHeadline && (
-        <div
-          role="separator"
-          aria-orientation="horizontal"
-          title="ドラッグで見出しと本文の高さを変更（ダブルクリックで戻す）"
-          onPointerDown={handleSplitPointerDown}
-          onDoubleClick={resetHeadlineSplit}
-          className="hidden md:block shrink-0 h-1.5 cursor-row-resize touch-none bg-gray-200 dark:bg-gray-700 hover:bg-blue-400 active:bg-blue-500"
-        />
-      )}
-
       {/* Reader panel */}
-      <div className={`flex-1 min-w-0 ${isHeadline ? 'md:min-h-0' : ''} ${selectedId ? 'fixed inset-0 z-20 bg-white dark:bg-gray-950 md:relative md:z-auto' : 'hidden md:block'}`}>
+      <div className={`flex-1 min-w-0 ${selectedId ? 'fixed inset-0 z-20 bg-white dark:bg-gray-950 md:relative md:z-auto' : 'hidden md:block'}`}>
         {selectedId ? (
           <>
             <div className="md:hidden fixed top-0 left-0 right-0 z-30 h-12 flex items-center gap-1 px-2 bg-white/95 dark:bg-gray-950/95 backdrop-blur border-b border-gray-200 dark:border-gray-700">
@@ -1080,7 +1005,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               onSelect={handleSelect}
               scrollRef={readerScrollRef}
               spaceScroll={!isHeadline}
-              fillParent={isHeadline}
             />
           </>
         ) : (
