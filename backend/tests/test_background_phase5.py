@@ -44,6 +44,7 @@ async def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[N
     from app.services import background_processor
 
     background_processor._gist_skip_until.clear()
+    background_processor._gist_failures.clear()
 
     yield
 
@@ -82,6 +83,7 @@ async def _seed(**article_kwargs) -> int:
         article_kwargs.setdefault("title", "記事タイトル")
         article_kwargs.setdefault("summary", "RSS 要約")
         article_kwargs.setdefault("ai_summary", "・要約")
+        article_kwargs.setdefault("tag_suggestions", '["tag"]')
         article_kwargs.setdefault("published_at", _iso())
         article = Article(feed_id=feed.id, **article_kwargs)
         session.add(article)
@@ -305,3 +307,51 @@ async def test_phase5_article_deleted_during_call_writes_nothing(
 
     async with async_session() as session:
         assert (await session.execute(select(Story))).scalars().all() == []
+
+
+@pytest.mark.asyncio
+async def test_phase5_skips_articles_whose_genre_is_not_decided_yet(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """要約はあるがタグ候補（＝ジャンル）がまだ無い記事は、束に入れない。
+
+    束は一度決めたら組み替えないので、ジャンル未決のまま NULL/other の範囲で束ねると
+    本来の話題に入れなくなる。Phase 2 がタグを付けてから対象になる。
+    """
+    from app.services import background_processor
+
+    await _seed(guid="a1", url="https://example.com/1", tag_suggestions=None)
+    seen: list = []
+    _patch_write_gist(monkeypatch, None, seen)
+
+    assert await background_processor._process_phase5_one() is False
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_phase5_backoff_doubles_on_repeated_failure_and_resets_on_success(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """検証に落ち続ける記事で毎回 5 分ごとに LLM を呼ばない（Phase 4 と同じ倍々のバックオフ）。"""
+    import time
+
+    from app.ai.gist_writer import GistResult
+    from app.services import background_processor
+
+    article_id = await _seed(guid="a1", url="https://example.com/1")
+    skip = background_processor._SKIP_DURATION
+
+    _patch_write_gist(monkeypatch, None)
+    await background_processor._process_phase5_one()
+    first = background_processor._gist_skip_until[article_id] - time.monotonic()
+    assert skip - 5 < first <= skip
+
+    background_processor._gist_skip_until.clear()  # バックオフ明けを再現する
+    await background_processor._process_phase5_one()
+    second = background_processor._gist_skip_until[article_id] - time.monotonic()
+    assert 2 * skip - 5 < second <= 2 * skip
+
+    background_processor._gist_skip_until.clear()
+    _patch_write_gist(monkeypatch, GistResult("成功の1行", None, None))
+    await background_processor._process_phase5_one()
+    assert article_id not in background_processor._gist_failures

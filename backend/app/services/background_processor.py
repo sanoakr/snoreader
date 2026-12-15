@@ -45,6 +45,10 @@ _REFERENCE_MAX_SKIP = 86400  # バックオフの上限（秒）= 1 日。入力
 _SQL_WHITESPACE = " \t\r\n"  # SQLite の trim は既定だと半角スペースしか落とさない
 # Phase 5（見出し用の判断 1 行と話題の束）専用。他フェーズの失敗と互いに止め合わない。
 _gist_skip_until: dict[int, float] = {}
+# 検証に落ち続ける記事（gist が長すぎる・タイトルと同じ等）が 5 分ごとに LLM を呼び続けないよう、
+# 失敗のたびにバックオフを倍にする（Phase 4 と同じ。成功したら消す）
+_gist_failures: dict[int, int] = {}
+_GIST_MAX_SKIP = 86400  # バックオフの上限（秒）= 1 日
 # 話題の束の候補にする範囲。記事自身の公開日時の前後この時間内に、所属記事がある話題だけを候補にする
 _STORY_WINDOW_HOURS = 72
 _MAX_STORY_CANDIDATES = 30
@@ -438,6 +442,14 @@ async def _process_phase4_one() -> bool:
     return True
 
 
+def _back_off_gist(article_id: int) -> None:
+    """失敗した記事を _SKIP_DURATION から倍々で（上限 _GIST_MAX_SKIP）飛ばす。"""
+    failures = _gist_failures.get(article_id, 0) + 1
+    _gist_failures[article_id] = failures
+    delay = min(_SKIP_DURATION * 2 ** (failures - 1), _GIST_MAX_SKIP)
+    _gist_skip_until[article_id] = time.monotonic() + delay
+
+
 async def _story_candidates(
     session, genre: str | None, around: datetime
 ) -> list:
@@ -538,6 +550,9 @@ async def _process_phase5_one() -> bool:
         ).where(
             Article.ai_summary.isnot(None),
             Article.ai_summary != "",
+            # ジャンルはタグ候補から決まる。Phase 1 が要約だけ書いてタグを書けなかった記事は、
+            # Phase 2 のタグ付けを待つ（束は組み替えないので、ジャンル未決のまま束ねない）
+            Article.tag_suggestions.isnot(None),
             Article.gist.is_(None),
             Article.is_read.is_(False),
             Article.dismissed_at.is_(None),
@@ -561,12 +576,13 @@ async def _process_phase5_one() -> bool:
         )
     except Exception as e:
         logger.warning("LLM call failed (phase 5, article %d): %s", article_id, e)
-        _gist_skip_until[article_id] = time.monotonic() + _SKIP_DURATION
+        _back_off_gist(article_id)
         return True
 
     if result is None:
-        _gist_skip_until[article_id] = time.monotonic() + _SKIP_DURATION
+        _back_off_gist(article_id)
         return True
+    _gist_failures.pop(article_id, None)
 
     article_time = around.isoformat()
     async with async_session() as session:

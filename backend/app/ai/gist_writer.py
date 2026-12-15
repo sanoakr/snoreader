@@ -20,6 +20,10 @@ logger = logging.getLogger(__name__)
 GIST_PROMPT_VERSION = "gist-v1"
 # プロンプトで指示する約 40 字よりかなり緩い安全網。説明文を垂れ流したときだけ落とす
 MAX_GIST_LENGTH = 60
+# 返答の上限トークン。Ollama(reasoning_effort=none) は思考本文と </think> を content に落とすことがあり
+# （qwen3.8 で 24 回中 11 回）、予算が小さいと </think> に届く前に切れて、その回は丸ごと失敗する。
+# 思考 + JSON が収まる余裕を取る（llm_client が </think> で分割して回答だけを返す）
+GIST_MAX_TOKENS = 1024
 
 _NEW = "new"
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -139,7 +143,7 @@ async def write_gist(
     )
     raw = await chat_completion(
         [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": user}],
-        max_tokens=200,
+        max_tokens=GIST_MAX_TOKENS,
         temperature=0.2,
         priority=priority,
         lane=lane,

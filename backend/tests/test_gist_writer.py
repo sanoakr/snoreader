@@ -95,6 +95,8 @@ async def test_write_gist_sends_candidates(monkeypatch: pytest.MonkeyPatch) -> N
     joined = "\n".join(m["content"] for m in captured["messages"])
     for needle in ("7", "ヨドバシ情報流出", "公式のお詫び", "3", "お名前.com 停止", "全サーバー停止", TITLE):
         assert needle in joined
+    # 思考が混入した返答でも </think> に届くだけの余裕（予算が小さいと混入のたびに途中で切れて失敗する）
+    assert captured["kwargs"]["max_tokens"] == gist_writer.GIST_MAX_TOKENS >= 1024
     assert captured["kwargs"]["lane"] == "bulk"
     assert captured["kwargs"]["priority"] == 10
 
