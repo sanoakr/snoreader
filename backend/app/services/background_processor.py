@@ -4,8 +4,9 @@ Replaces the APScheduler-based _summarize_job. Runs as persistent asyncio tasks:
 one Phase 0 (extraction) loop, _PHASE1_WORKERS concurrent Phase 1 (summary+tags)
 loops on the task_queue "bulk" lane, one Phase 2 (tag backfill) loop on the
 "reserved" lane shared with foreground requests, and one Phase 3 (chat question
-suggestions) loop back on the "bulk" lane at PRIORITY_IDLE, and one Phase 4 (reference
-summaries of Saved articles for kioku) loop on the "reserved" lane — see app/ai/task_queue.py
+suggestions) loop back on the "bulk" lane at PRIORITY_IDLE, one Phase 4 (reference
+summaries of Saved articles for kioku) loop on the "reserved" lane, and one Phase 5 (headline
+gist line + story bundle for unread articles) loop on the "bulk" lane — see app/ai/task_queue.py
 for why this split exists (slab-llm's Ollama backend handles a couple of concurrent
 chat completions well but foreground responsiveness still needs a guaranteed-free lane).
 
@@ -17,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, func, or_, select
 
@@ -42,6 +43,13 @@ _reference_skip_until: dict[int, float] = {}
 _reference_failures: dict[int, int] = {}
 _REFERENCE_MAX_SKIP = 86400  # バックオフの上限（秒）= 1 日。入力が使えない記事にも使う
 _SQL_WHITESPACE = " \t\r\n"  # SQLite の trim は既定だと半角スペースしか落とさない
+# Phase 5（見出し用の判断 1 行と話題の束）専用。他フェーズの失敗と互いに止め合わない。
+_gist_skip_until: dict[int, float] = {}
+# 話題の束の候補にする範囲。記事自身の公開日時の前後この時間内に、所属記事がある話題だけを候補にする
+_STORY_WINDOW_HOURS = 72
+_MAX_STORY_CANDIDATES = 30
+_STORY_SAMPLE_TITLES = 3
+_OTHER_GENRE = "other"  # genres に行を持たない予約キー。NULL（未分類）と同じ束の範囲として扱う
 # 複数の Phase 1 ループが同じ記事を同時に取得しないための in-flight リスト。
 _phase1_in_flight: list[int] = []
 
@@ -430,6 +438,164 @@ async def _process_phase4_one() -> bool:
     return True
 
 
+async def _story_candidates(
+    session, genre: str | None, around: datetime
+) -> list:
+    """束の候補（同じ親ジャンルで、around の前後 _STORY_WINDOW_HOURS 以内に所属記事がある話題）。
+
+    候補は所属記事の「現在の」ジャンルから引く（stories.genre は作成時の参考値）ので、
+    reclassify_all でジャンルが変わっても話題が見えなくならない。親ジャンルで比べるのは、
+    同じ出来事が兄弟の子ジャンル（ai_llm と ai_claude など）に分かれても束ねるため。
+    """
+    from app.ai.gist_writer import StoryCandidate
+    from app.models import Article, Genre, Story
+    from app.services.genre_scope import genre_keys
+
+    include_null = False
+    if genre is None or genre == _OTHER_GENRE:
+        keys = [_OTHER_GENRE]
+        include_null = True
+    else:
+        row = (
+            await session.execute(select(Genre.parent_id).where(Genre.key == genre))
+        ).first()
+        top_key = genre
+        if row is not None and row[0] is not None:
+            parent_key = (
+                await session.execute(select(Genre.key).where(Genre.id == row[0]))
+            ).scalar_one_or_none()
+            top_key = parent_key or genre
+        keys = await genre_keys(session, top_key)
+
+    member_time = func.coalesce(Article.published_at, Article.fetched_at)
+    low = (around - timedelta(hours=_STORY_WINDOW_HOURS)).isoformat()
+    high = (around + timedelta(hours=_STORY_WINDOW_HOURS)).isoformat()
+    genre_cond = Article.genre.in_(keys)
+    if include_null:
+        genre_cond = or_(genre_cond, Article.genre.is_(None))
+    latest = func.max(member_time).label("latest")
+    stories = (
+        await session.execute(
+            select(Story.id, Story.label, latest)
+            .join(Article, Article.story_id == Story.id)
+            .where(genre_cond, member_time >= low, member_time <= high)
+            .group_by(Story.id, Story.label)
+            .order_by(latest.desc())
+            .limit(_MAX_STORY_CANDIDATES)
+        )
+    ).all()
+
+    candidates = []
+    for story_id, label, _latest in stories:
+        titles = (
+            await session.execute(
+                select(Article.title)
+                .where(Article.story_id == story_id)
+                .order_by(member_time.desc())
+                .limit(_STORY_SAMPLE_TITLES)
+            )
+        ).scalars().all()
+        candidates.append(StoryCandidate(id=story_id, label=label, titles=list(titles)))
+    return candidates
+
+
+def _article_time(published_at: str | None, fetched_at: str | None) -> datetime:
+    """束の候補の範囲の中心にする時刻。パースできなければ現在。"""
+    for value in (published_at, fetched_at):
+        if not value:
+            continue
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+async def _process_phase5_one() -> bool:
+    """Phase 5: 未読・要約済みの記事 1 件に、見出し用の判断 1 行と話題の束を付ける。
+
+    LLM 呼び出しは 1 件ずつ（ループも 1 本）。並べると「新しい話題」を同じ出来事で
+    二重に作ってしまうため。結果は一度書いたら作り直さない（束が組み替わらないように）。
+    """
+    from app.ai.gist_writer import GIST_PROMPT_VERSION, write_gist
+    from app.ai.task_queue import PRIORITY_BACKGROUND
+    from app.database import async_session
+    from app.models import Article, Story
+
+    now = time.monotonic()
+    skip_ids = [aid for aid, until in _gist_skip_until.items() if until > now]
+
+    async with async_session() as session:
+        # 本文（content）は読まない。必要な列だけ取る
+        stmt = select(
+            Article.id,
+            Article.title,
+            Article.ai_summary,
+            Article.genre,
+            Article.published_at,
+            Article.fetched_at,
+        ).where(
+            Article.ai_summary.isnot(None),
+            Article.ai_summary != "",
+            Article.gist.is_(None),
+            Article.is_read.is_(False),
+            Article.dismissed_at.is_(None),
+        )
+        if skip_ids:
+            stmt = stmt.where(Article.id.not_in(skip_ids))
+        row = (
+            await session.execute(
+                stmt.order_by(Article.published_at.desc(), Article.id.desc()).limit(1)
+            )
+        ).first()
+        if row is None:
+            return False
+        article_id, title, ai_summary, genre, published_at, fetched_at = row
+        around = _article_time(published_at, fetched_at)
+        candidates = await _story_candidates(session, genre, around)
+
+    try:
+        result = await write_gist(
+            title, ai_summary, candidates, priority=PRIORITY_BACKGROUND, lane="bulk"
+        )
+    except Exception as e:
+        logger.warning("LLM call failed (phase 5, article %d): %s", article_id, e)
+        _gist_skip_until[article_id] = time.monotonic() + _SKIP_DURATION
+        return True
+
+    if result is None:
+        _gist_skip_until[article_id] = time.monotonic() + _SKIP_DURATION
+        return True
+
+    article_time = around.isoformat()
+    async with async_session() as session:
+        article = await session.get(Article, article_id)
+        if article is None:
+            # LLM の実行中に削除された。話題だけ作って孤児にしない
+            return True
+        story_id = result.story_id
+        if result.new_label is not None:
+            story = Story(label=result.new_label, genre=genre, last_article_at=article_time)
+            session.add(story)
+            await session.flush()
+            story_id = story.id
+        elif story_id is not None:
+            story = await session.get(Story, story_id)
+            if story is None:
+                story_id = None
+            elif story.last_article_at is None or article_time > story.last_article_at:
+                story.last_article_at = article_time
+        # 1 記事 1 UPDATE（articles の UPDATE は FTS トリガーで本文が再索引されるため高い）
+        article.gist = result.gist
+        article.story_id = story_id
+        article.gist_version = GIST_PROMPT_VERSION
+        await session.commit()
+
+    logger.debug("Phase5 processed article %d: %s", article_id, title[:50])
+    return True
+
+
 async def _extract_loop() -> None:
     """Phase 0: content extraction. LLM-independent, runs on its own."""
     while True:
@@ -511,6 +677,23 @@ async def _phase4_loop() -> None:
             await asyncio.sleep(_SLEEP_IDLE)
 
 
+async def _phase5_loop() -> None:
+    from app.ai.llm_client import is_available
+
+    while True:
+        try:
+            if not await is_available():
+                await asyncio.sleep(_SLEEP_IDLE * 3)
+                continue
+            if not await _process_phase5_one():
+                await asyncio.sleep(_SLEEP_IDLE)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning("Background processor (phase5) unexpected error: %s", e)
+            await asyncio.sleep(_SLEEP_IDLE)
+
+
 def start() -> None:
     global _processor_tasks
     loop = asyncio.get_event_loop()
@@ -523,6 +706,7 @@ def start() -> None:
         loop.create_task(_phase2_loop(), name="background-processor-phase2"),
         loop.create_task(_phase3_loop(), name="background-processor-phase3"),
         loop.create_task(_phase4_loop(), name="background-processor-phase4"),
+        loop.create_task(_phase5_loop(), name="background-processor-phase5"),
     ]
     logger.info("Background AI processor started (%d tasks)", len(_processor_tasks))
 
