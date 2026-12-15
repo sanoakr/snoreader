@@ -274,6 +274,11 @@ class HeadlineOut(BaseModel):
     genre: str | None
     is_read: bool
     is_saved: bool
+    # 判断用の 1 行（未生成は None）。タップで開く要約全体と、同じ話題の束への所属
+    gist: str | None = None
+    ai_summary: str | None = None
+    story_id: int | None = None
+    story_label: str | None = None
 
 
 class HeadlinesResponse(BaseModel):
