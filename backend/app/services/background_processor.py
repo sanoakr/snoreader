@@ -534,6 +534,7 @@ async def _process_phase5_one() -> bool:
     from app.ai.task_queue import PRIORITY_BACKGROUND
     from app.database import async_session
     from app.models import Article, Story
+    from app.services.feed_digest import DIGEST_GUID_PREFIX
 
     now = time.monotonic()
     skip_ids = [aid for aid, until in _gist_skip_until.items() if until > now]
@@ -554,6 +555,8 @@ async def _process_phase5_one() -> bool:
             # Phase 2 のタグ付けを待つ（束は組み替えないので、ジャンル未決のまま束ねない）
             Article.tag_suggestions.isnot(None),
             Article.gist.is_(None),
+            # まとめ表示フィードのまとめ記事はリンクの一覧なので、1 行も束も意味がない
+            ~Article.guid.startswith(DIGEST_GUID_PREFIX),
             Article.is_read.is_(False),
             Article.dismissed_at.is_(None),
         )

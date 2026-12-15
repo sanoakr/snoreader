@@ -24,6 +24,8 @@ MAX_GIST_LENGTH = 60
 # （qwen3.8 で 24 回中 11 回）、予算が小さいと </think> に届く前に切れて、その回は丸ごと失敗する。
 # 思考 + JSON が収まる余裕を取る（llm_client が </think> で分割して回答だけを返す）
 GIST_MAX_TOKENS = 1024
+# 話題名は束の見出しに 1 行で出す。長い説明を垂れ流したときだけ切る
+MAX_LABEL_LENGTH = 40
 
 _NEW = "new"
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -106,7 +108,7 @@ def parse_gist_output(raw: str, title: str, candidate_ids: set[int]) -> GistResu
     if story == _NEW or (isinstance(story, str) and story.strip().lower() == _NEW):
         label = data.get("label")
         label = label.strip() if isinstance(label, str) else ""
-        return GistResult(gist, None, label or title)
+        return GistResult(gist, None, (label or title)[:MAX_LABEL_LENGTH])
 
     story_id = _as_int(story)
     if story_id is None:
@@ -114,7 +116,7 @@ def parse_gist_output(raw: str, title: str, candidate_ids: set[int]) -> GistResu
     if story_id in candidate_ids:
         return GistResult(gist, story_id, None)
     # 候補にない id は新しい話題として扱う
-    return GistResult(gist, None, title)
+    return GistResult(gist, None, title[:MAX_LABEL_LENGTH])
 
 
 def _format_candidates(candidates: list[StoryCandidate]) -> str:

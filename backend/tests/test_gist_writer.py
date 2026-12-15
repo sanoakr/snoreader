@@ -30,6 +30,14 @@ def test_parse_new_story_empty_label_uses_title() -> None:
     assert parse_gist_output(raw, TITLE, IDS) == GistResult(GIST, None, TITLE)
 
 
+def test_parse_caps_overlong_story_label() -> None:
+    long_label = "あ" * (gist_writer.MAX_LABEL_LENGTH + 30)
+    raw = f'{{"gist":"{GIST}","story":"new","label":"{long_label}"}}'
+    result = parse_gist_output(raw, TITLE, IDS)
+    assert result is not None and result.new_label is not None
+    assert len(result.new_label) == gist_writer.MAX_LABEL_LENGTH
+
+
 def test_parse_unknown_story_id_becomes_new() -> None:
     raw = f'{{"gist":"{GIST}","story":99}}'
     assert parse_gist_output(raw, TITLE, IDS) == GistResult(GIST, None, TITLE)

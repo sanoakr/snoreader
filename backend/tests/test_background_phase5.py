@@ -355,3 +355,19 @@ async def test_phase5_backoff_doubles_on_repeated_failure_and_resets_on_success(
     _patch_write_gist(monkeypatch, GistResult("成功の1行", None, None))
     await background_processor._process_phase5_one()
     assert article_id not in background_processor._gist_failures
+
+
+@pytest.mark.asyncio
+async def test_phase5_skips_feed_digest_articles(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """まとめ表示フィードのまとめ記事（リンクの一覧）には、1 行も束も付けない。"""
+    from app.services import background_processor
+    from app.services.feed_digest import DIGEST_GUID_PREFIX
+
+    await _seed(guid=f"{DIGEST_GUID_PREFIX}18:2026-12-10T06", url="https://example.com/d")
+    seen: list = []
+    _patch_write_gist(monkeypatch, None, seen)
+
+    assert await background_processor._process_phase5_one() is False
+    assert seen == []
