@@ -8,14 +8,14 @@ interface Props {
   groups: HeadlineGroup[];
   selectedId: number | null;
   onSelect: (id: number) => void;
-  /** 「後で読む」の印を付けた記事の id（未読のまま残す） */
+  /** 「既読にする」の印を付けた記事の id（末尾のボタンでまとめて既読になる） */
   checked: Set<number>;
   onToggleCheck: (id: number) => void;
-  /** 話題の束の「この件を既読」。既読にする id（未読で印のないメンバー）を渡す */
-  onMarkStoryRead: (ids: number[]) => void;
+  /** 話題の束の「この件を既読にする印」。対象 id（未読メンバー）に印を付ける / 外す */
+  onSetChecks: (ids: number[], on: boolean) => void;
 }
 
-// これ以上のメンバーがいる束は、先頭のボタンが画面の外に出うるので末尾にも既読ボタンを置く
+// これ以上のメンバーがいる束は、先頭のボタンが画面の外に出うるので末尾にも同じボタンを置く
 const LONG_STORY_MEMBERS = 3;
 
 // 要約の箇条書きの先頭記号（「・」「-」「*」）
@@ -66,8 +66,8 @@ const HeadlineRow = memo(function HeadlineRow({
           checked={checked}
           onChange={() => onToggleCheck(h.id)}
           disabled={h.is_read}
-          aria-label={`後で読む: ${h.title}`}
-          title="後で読む（既読にせず未読のまま残す）"
+          aria-label={`既読にする: ${h.title}`}
+          title="既読にする印（末尾のボタンでまとめて既読になる）"
           className="block h-5 w-5 accent-blue-600"
         />
       </label>
@@ -114,7 +114,7 @@ const HeadlineRow = memo(function HeadlineRow({
  * 見出しスキャン表示。ジャンル別に、1 記事 1 行（タイトル + 判断用の 1 行）で並べる。
  * 同じ話題の記事は束ねて字下げで並べるが、畳まない（全員のタイトルと 1 行を出したまま）
  */
-export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCheck, onMarkStoryRead }: Props) {
+export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCheck, onSetChecks }: Props) {
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const toggleExpand = useCallback((id: number) => {
     setExpanded(prev => {
@@ -145,17 +145,25 @@ export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCh
     />
   );
 
-  const readStoryButton = (markable: number[]) => (
-    <button
-      type="button"
-      onClick={() => onMarkStoryRead(markable)}
-      onMouseDown={(e) => e.preventDefault()}
-      disabled={markable.length === 0}
-      className="shrink-0 rounded bg-gray-100 dark:bg-gray-800 px-2 py-1 text-xs font-normal hover:bg-gray-200 dark:hover:bg-gray-700 disabled:opacity-40"
-    >
-      この件を既読
-    </button>
-  );
+  // その場では既読にしない: 束の未読メンバー全員に印を付ける（全員に付いていれば外す）。既読になるのは末尾のボタンを押したとき
+  const storyCheckButton = (unreadIds: number[]) => {
+    const allChecked = unreadIds.length > 0 && unreadIds.every(id => checked.has(id));
+    return (
+      <button
+        type="button"
+        onClick={() => onSetChecks(unreadIds, !allChecked)}
+        onMouseDown={(e) => e.preventDefault()}
+        disabled={unreadIds.length === 0}
+        className={`shrink-0 rounded px-2 py-1 text-xs font-normal disabled:opacity-40 ${
+          allChecked
+            ? 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/40 dark:text-blue-200'
+            : 'bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700'
+        }`}
+      >
+        {allChecked ? '✓ この件に印あり（外す）' : 'この件を既読にする'}
+      </button>
+    );
+  };
 
   return (
     <div>
@@ -167,7 +175,7 @@ export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCh
           </h3>
           {group.entries.map(entry => {
             if (entry.kind === 'row') return renderRow(entry.item);
-            const markable = entry.items.filter(h => !h.is_read && !checked.has(h.id)).map(h => h.id);
+            const unreadIds = entry.items.filter(h => !h.is_read).map(h => h.id);
             return (
               <div key={`story-${entry.storyId}`} className="border-b border-gray-100 dark:border-gray-800">
                 <div className="flex items-center gap-2 px-3 pt-2 text-sm font-semibold text-gray-700 dark:text-gray-200">
@@ -175,14 +183,14 @@ export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCh
                     ■ {entry.label}
                     <span className="ml-1 text-xs font-normal text-gray-400">（{entry.items.length}件）</span>
                   </span>
-                  {readStoryButton(markable)}
+                  {storyCheckButton(unreadIds)}
                 </div>
                 <div className="ml-4 border-l-2 border-gray-200 dark:border-gray-700">
                   {entry.items.map(renderRow)}
                 </div>
                 {/* 長い束は先頭のボタンが画面の外になるので、末尾にも同じボタンを置く */}
                 {entry.items.length >= LONG_STORY_MEMBERS && (
-                  <div className="flex justify-end px-3 py-1.5">{readStoryButton(markable)}</div>
+                  <div className="flex justify-end px-3 py-1.5">{storyCheckButton(unreadIds)}</div>
                 )}
               </div>
             );

@@ -106,9 +106,11 @@ interface Props {
   scrollRef?: React.RefObject<HTMLDivElement | null>;
   /** false のとき Space で本文をスクロールしない（見出し表示では Space を一覧のスクロールに使う） */
   spaceScroll?: boolean;
+  /** モバイルで左スワイプしたとき（元の一覧に戻る） */
+  onBack?: () => void;
 }
 
-export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef, spaceScroll = true }: Props) {
+export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef, spaceScroll = true, onBack }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const touchStartX = useRef(0);
   const touchStartY = useRef(0);
@@ -116,9 +118,9 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
   const multiTouchRef = useRef(false);
   // Stable refs so the swipe effect only attaches once; always reads latest callbacks
   const onNextRef = useRef(onNext);
-  const onPrevRef = useRef(onPrev);
   useEffect(() => { onNextRef.current = onNext; }, [onNext]);
-  useEffect(() => { onPrevRef.current = onPrev; }, [onPrev]);
+  const onBackRef = useRef(onBack);
+  useEffect(() => { onBackRef.current = onBack; }, [onBack]);
   const summarizeTried = useRef(false);
   const suggestTried = useRef(false);
   const { data: article, isLoading } = useQuery({
@@ -195,7 +197,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
     holder.replaceWith(img);
   };
 
-  // 水平スワイプで前後記事ナビゲーション (モバイル)
+  // 水平スワイプ (モバイル): 左で一覧に戻る、右で次の記事
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length > 1) multiTouchRef.current = true;
     else multiTouchRef.current = false;
@@ -214,8 +216,9 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
     const dx = e.changedTouches[0].clientX - touchStartX.current;
     const dy = e.changedTouches[0].clientY - touchStartY.current;
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy)) return;
-    if (dx < 0) onNextRef.current?.();
-    else onPrevRef.current?.();
+    // 左スワイプ: 元の一覧へ戻る / 右スワイプ: 次の記事（前の記事は右下の ↑ ボタン）
+    if (dx < 0) onBackRef.current?.();
+    else onNextRef.current?.();
   };
 
   // Auto-generate AI summary if not yet available
