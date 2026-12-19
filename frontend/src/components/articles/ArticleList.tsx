@@ -853,15 +853,16 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                 onToggleCheck={toggleHeadlineCheck}
                 onSetChecks={setHeadlineChecks}
               />
-              {/* 一括既読は一覧の末尾にだけ置く。ここまでスクロールして初めて押せるので、見ていない行を既読にしない */}
+              {/* 一括既読ボタンは一覧の下端に常に浮かせる（sticky）。押せるのは印のある行だけなので、
+                  見ていない行を既読にすることはない（v0.25.x までは末尾にだけあった） */}
               {headlineAll.length > 0 && (
-                <div className="p-4">
+                <div className="sticky bottom-0 z-10 border-t border-gray-200 bg-white/95 p-2 backdrop-blur dark:border-gray-700 dark:bg-gray-950/95">
                   <button
                     type="button"
                     onClick={() => markHeadlinesRead(headlineMarkable)}
                     onMouseDown={(e) => e.preventDefault()}
                     disabled={markRead.isPending || headlineMarkable.length === 0}
-                    className="w-full rounded bg-blue-600 px-3 py-3 text-sm text-white hover:bg-blue-700 disabled:opacity-50"
+                    className="w-full rounded bg-blue-600 px-3 py-2.5 text-sm text-white shadow hover:bg-blue-700 disabled:opacity-50"
                   >
                     {headlineMarkable.length === 0
                       ? '既読にする記事に印を付けてください'
@@ -937,7 +938,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
           )}
         </div>
 
-        {/* 見出し表示の状態バー（一括既読ボタンは一覧の末尾にある） */}
+        {/* 見出し表示の状態バー（一括既読ボタンは一覧の下端に浮かせてある） */}
         {isHeadline && (
           <div className="shrink-0 p-2 border-t border-gray-200 dark:border-gray-700 flex items-center gap-3 text-xs">
             <span className="text-gray-500 whitespace-nowrap">
