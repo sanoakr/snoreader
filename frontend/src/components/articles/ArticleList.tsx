@@ -36,10 +36,14 @@ type NavItem = Pick<Article, 'id' | 'url' | 'is_saved'>;
 // 少し重ねて、スクロールの境目の行を見落とさないようにする
 const SPACE_SCROLL_RATIO = 0.9;
 // 「後で読む」の印を付けた記事の id。リロードしても残すため sessionStorage に持つ
-const HEADLINE_CHECKED_KEY = 'snoreader_headline_checked';
+// 印 = 「既読にする」記事。v0.24 までは逆（「後で読む」＝既読にしない）の意味で
+// 'snoreader_headline_checked' に持っていたので、別のキーにして旧い印は捨てる
+const HEADLINE_CHECKED_KEY = 'snoreader_headline_read_marks';
+const LEGACY_HEADLINE_CHECKED_KEY = 'snoreader_headline_checked';
 
 function loadHeadlineChecked(): Set<number> {
   try {
+    sessionStorage.removeItem(LEGACY_HEADLINE_CHECKED_KEY);
     const parsed: unknown = JSON.parse(sessionStorage.getItem(HEADLINE_CHECKED_KEY) ?? '[]');
     return new Set(Array.isArray(parsed) ? parsed.filter((v): v is number => typeof v === 'number') : []);
   } catch {
@@ -229,7 +233,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const headlineAll = useMemo(() => flattenEntries(headlineGroups), [headlineGroups]);
   const headlineUnread = headlineAll.filter(h => !h.is_read).length;
   const markRead = useMarkRead();
-  // 「後で読む」の印。印を付けた記事は一括既読の対象にしない（未読のまま残す）。
+  // 「既読にする」の印。末尾のボタンで、印を付けた未読記事だけをまとめて既読にする（印のない記事は未読のまま残る）。
   // 別の絞り込みで付けた印も残すため、スナップショットを取り直しても消さない。
   // 既読になった記事などの古い印が残っても害はない: 件数も送る id も、
   // いまのスナップショットの未読だけから数える（タブを閉じれば消える）
@@ -243,12 +247,24 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
       return next;
     });
   }, []);
-  // 一括既読の対象: 未読で、印のない記事
+  // 話題の「この件を印」: 全員に印があれば全員の印を外し、そうでなければ全員に印を付ける
+  const setHeadlineChecks = useCallback((ids: number[], on: boolean) => {
+    setHeadlineChecked(prev => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      sessionStorage.setItem(HEADLINE_CHECKED_KEY, JSON.stringify([...next]));
+      return next;
+    });
+  }, []);
+  // 一括既読の対象: 未読で、印のある記事
   const headlineMarkable = useMemo(
-    () => headlineAll.filter(h => !h.is_read && !headlineChecked.has(h.id)).map(h => h.id),
+    () => headlineAll.filter(h => !h.is_read && headlineChecked.has(h.id)).map(h => h.id),
     [headlineAll, headlineChecked],
   );
-  const headlineCheckedUnread = headlineUnread - headlineMarkable.length;
+  const headlineUnmarked = headlineUnread - headlineMarkable.length;
   // 直前の既読化で実際に既読になった id（Undo で未読に戻す）
   const [lastMarked, setLastMarked] = useState<{ ids: number[] } | null>(null);
   // 既読化の失敗。行は太字のまま残るので、気付けるように表示する
@@ -835,7 +851,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                 onSelect={setSelectedId}
                 checked={headlineChecked}
                 onToggleCheck={toggleHeadlineCheck}
-                onMarkStoryRead={markHeadlinesRead}
+                onSetChecks={setHeadlineChecks}
               />
               {/* 一括既読は一覧の末尾にだけ置く。ここまでスクロールして初めて押せるので、見ていない行を既読にしない */}
               {headlineAll.length > 0 && (
@@ -848,10 +864,10 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                     className="w-full rounded bg-blue-600 px-3 py-3 text-sm text-white hover:bg-blue-700 disabled:opacity-50"
                   >
                     {headlineMarkable.length === 0
-                      ? 'すべて確認しました'
-                      : `✓ 印のない ${headlineMarkable.length} 件を既読にする`}
-                    {headlineCheckedUnread > 0 && (
-                      <span className="ml-1 opacity-80">（後で読む {headlineCheckedUnread} 件は未読のまま）</span>
+                      ? '既読にする記事に印を付けてください'
+                      : `✓ 印のある ${headlineMarkable.length} 件を既読にする`}
+                    {headlineMarkable.length > 0 && headlineUnmarked > 0 && (
+                      <span className="ml-1 opacity-80">（印のない {headlineUnmarked} 件は未読のまま）</span>
                     )}
                   </button>
                 </div>
@@ -927,7 +943,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
             <span className="text-gray-500 whitespace-nowrap">
               {headlineAll.length > 0 && `${headlineAll.length} 件 · `}
               {headlineUnread === 0 ? 'すべて確認しました' : `未読 ${headlineUnread}`}
-              {headlineCheckedUnread > 0 && ` · 後で読む ${headlineCheckedUnread}`}
+              {headlineMarkable.length > 0 && ` · 既読にする印 ${headlineMarkable.length}`}
             </span>
             {markError && <span className="text-red-500 whitespace-nowrap">既読にできませんでした</span>}
             {lastMarked && lastMarked.ids.length > 0 && (
@@ -1002,6 +1018,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               aiAvailable={aiAvailable}
               onPrev={hasPrev ? handlePrev : undefined}
               onNext={hasNext ? handleNext : undefined}
+              onBack={() => setSelectedId(null)}
               onSelect={handleSelect}
               scrollRef={readerScrollRef}
               spaceScroll={!isHeadline}
