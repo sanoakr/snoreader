@@ -7,7 +7,7 @@ A self-hosted RSS reader — access from multiple devices on your LAN via browse
 ## Features
 
 - RSS / Atom feed subscription with automatic refresh (60-minute interval, parallel fetching)
-- 3-pane layout on desktop, single-pane reader on mobile (swipe left: back to the list, swipe right: next article; floating prev/next buttons)
+- 3-pane layout on desktop, single-pane reader on mobile (drag right from the left edge: back to the list, swipe left: next article; floating prev/next buttons)
 - Mark articles read / unread (toggle) or saved
 - Full-text search via SQLite FTS5, results sorted newest first
 - Article content extraction in reader mode (trafilatura, charset-aware for Shift_JIS / EUC-JP sites)

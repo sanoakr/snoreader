@@ -197,7 +197,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
     holder.replaceWith(img);
   };
 
-  // 水平スワイプ (モバイル): 左で一覧に戻る、右で次の記事
+  // 水平スワイプ (モバイル): 右へ引き込むと一覧に戻る、左へ送ると次の記事
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length > 1) multiTouchRef.current = true;
     else multiTouchRef.current = false;
@@ -216,8 +216,9 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
     const dx = e.changedTouches[0].clientX - touchStartX.current;
     const dy = e.changedTouches[0].clientY - touchStartY.current;
     if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy)) return;
-    // 左スワイプ: 元の一覧へ戻る / 右スワイプ: 次の記事（前の記事は右下の ↑ ボタン）
-    if (dx < 0) onBackRef.current?.();
+    // 指を右へ動かす（左端から引き込む）: 元の一覧へ戻る / 指を左へ動かす: 次の記事
+    // （前の記事は右下の ↑ ボタン）
+    if (dx > 0) onBackRef.current?.();
     else onNextRef.current?.();
   };
 
