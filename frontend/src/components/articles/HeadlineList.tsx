@@ -71,7 +71,7 @@ const HeadlineRow = memo(function HeadlineRow({
           className="block h-5 w-5 accent-blue-600"
         />
       </label>
-      <div className="flex-1 min-w-0 text-[15px]">
+      <div className="flex-1 min-w-0 text-[17px]">
         <div className={`break-words leading-normal ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
           {h.title}
           <span className="ml-1.5 text-xs font-normal text-gray-400">
