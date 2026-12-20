@@ -265,6 +265,11 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     [headlineAll, headlineChecked],
   );
   const headlineUnmarked = headlineUnread - headlineMarkable.length;
+  // 上部の「すべてチェック / すべて外す」の対象: いまの一覧（スナップショット）の未読すべて
+  const headlineUnreadIds = useMemo(
+    () => headlineAll.filter(h => !h.is_read).map(h => h.id),
+    [headlineAll],
+  );
   // 直前の既読化で実際に既読になった id（Undo で未読に戻す）
   const [lastMarked, setLastMarked] = useState<{ ids: number[] } | null>(null);
   // 既読化の失敗。行は太字のまま残るので、気付けるように表示する
@@ -713,13 +718,37 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               >
                 #{selectedTag.name} を削除
               </button>
-            ) : !filters.is_saved && !filters.genre && !filters.dismissed && (
+            ) : !isHeadline && !filters.is_saved && !filters.genre && !filters.dismissed && (
               <button onClick={() => markAllRead.mutate({ feed_id: filters.feed_id })} disabled={markAllRead.isPending} className="text-xs text-blue-500 hover:text-blue-700 disabled:opacity-50">
                 Mark all read
               </button>
             )}
+            {isHeadline && (
+              // 見出し一覧では既読化は下端のボタンに一本化した。ここは「既読にする印」を一括で付ける / 外すだけ
+              <>
+                <button
+                  onClick={() => setHeadlineChecks(headlineUnreadIds, true)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  disabled={headlineUnreadIds.length === 0 || headlineMarkable.length === headlineUnreadIds.length}
+                  title="いまの一覧の未読すべてに「既読にする」印を付ける（既読にはならない）"
+                  className="text-xs text-blue-500 hover:text-blue-700 disabled:opacity-40"
+                >
+                  すべてチェック
+                </button>
+                <button
+                  onClick={() => setHeadlineChecks(headlineUnreadIds, false)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  disabled={headlineMarkable.length === 0}
+                  title="いまの一覧の印をすべて外す"
+                  className="text-xs text-gray-500 hover:text-gray-700 disabled:opacity-40"
+                >
+                  すべて外す
+                </button>
+              </>
+            )}
             {filters.genre && !filters.dismissed && (
               <>
+                {!isHeadline && (
                 <button
                   disabled={isSearching || dismiss.isPending || markAllRead.isPending}
                   title={isSearching ? '検索中は使えません（検索の絞り込みは一括操作に反映されません）' : 'このジャンルの未読をまとめて既読にする'}
@@ -731,6 +760,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                 >
                   まとめて既読
                 </button>
+                )}
                 <button
                   disabled={isSearching || dismiss.isPending || markAllRead.isPending}
                   title={isSearching ? '検索中は使えません（検索の絞り込みは一括操作に反映されません）' : 'このジャンルの未読を一覧から外す（削除はされません）'}
