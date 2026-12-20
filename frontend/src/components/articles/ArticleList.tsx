@@ -51,6 +51,18 @@ function loadHeadlineChecked(): Set<number> {
   }
 }
 
+// 見出しのタイトルの文字サイズ（px）。端末ごとに変えられるよう localStorage に持つ
+const HEADLINE_FONT_KEY = 'snoreader_headline_font_px';
+const HEADLINE_FONT_DEFAULT = 19;
+const HEADLINE_FONT_MIN = 13;
+const HEADLINE_FONT_MAX = 28;
+const HEADLINE_FONT_STEP = 1;
+
+function loadHeadlineFont(): number {
+  const n = Number(localStorage.getItem(HEADLINE_FONT_KEY));
+  return Number.isFinite(n) && n >= HEADLINE_FONT_MIN && n <= HEADLINE_FONT_MAX ? n : HEADLINE_FONT_DEFAULT;
+}
+
 function ExtractStatusBadge({ status }: { status: string | null | undefined }) {
   if (!status) return null;
   const label = EXTRACT_STATUS_LABEL[status] ?? status;
@@ -227,6 +239,14 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const headlineAll = useMemo(() => flattenEntries(headlineGroups), [headlineGroups]);
   const headlineUnread = headlineAll.filter(h => !h.is_read).length;
   const markRead = useMarkRead();
+  const [headlineFont, setHeadlineFont] = useState<number>(loadHeadlineFont);
+  const changeHeadlineFont = useCallback((delta: number) => {
+    setHeadlineFont(prev => {
+      const next = Math.min(HEADLINE_FONT_MAX, Math.max(HEADLINE_FONT_MIN, prev + delta));
+      localStorage.setItem(HEADLINE_FONT_KEY, String(next));
+      return next;
+    });
+  }, []);
   // 「既読にする」の印。末尾のボタンで、印を付けた未読記事だけをまとめて既読にする（印のない記事は未読のまま残る）。
   // 別の絞り込みで付けた印も残すため、スナップショットを取り直しても消さない。
   // 既読になった記事などの古い印が残っても害はない: 件数も送る id も、
@@ -848,6 +868,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                 checked={headlineChecked}
                 onToggleCheck={toggleHeadlineCheck}
                 onSetChecks={setHeadlineChecks}
+                fontSize={headlineFont}
               />
               {/* 一括既読ボタンは一覧の下端に常に浮かせる（sticky）。押せるのは印のある行だけなので、
                   見ていない行を既読にすることはない（v0.25.x までは末尾にだけあった） */}
@@ -936,7 +957,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
 
         {/* 見出し表示の状態バー（一括既読ボタンは一覧の下端に浮かせてある） */}
         {isHeadline && (
-          <div className="shrink-0 p-2 border-t border-gray-200 dark:border-gray-700 flex items-center gap-3 text-xs">
+          <div className="shrink-0 p-2 border-t border-gray-200 dark:border-gray-700 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
             <span className="text-gray-500 whitespace-nowrap">
               {headlineAll.length > 0 && `${headlineAll.length} 件 · `}
               {headlineUnread === 0 ? 'すべて確認しました' : `未読 ${headlineUnread}`}
@@ -955,6 +976,29 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               </button>
             )}
             {headlines.data?.truncated && <span className="text-amber-600 whitespace-nowrap">先頭 2000 件のみ</span>}
+            {/* 文字サイズ（この端末だけに保存） */}
+            <div className="ml-auto flex shrink-0 items-center gap-1" title={`タイトルの文字サイズ ${headlineFont}px（この端末だけに保存）`}>
+              <button
+                type="button"
+                onClick={() => changeHeadlineFont(-HEADLINE_FONT_STEP)}
+                onMouseDown={(e) => e.preventDefault()}
+                disabled={headlineFont <= HEADLINE_FONT_MIN}
+                aria-label="文字を小さく"
+                className="h-7 w-8 rounded bg-gray-100 text-xs hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:hover:bg-gray-700"
+              >
+                A−
+              </button>
+              <button
+                type="button"
+                onClick={() => changeHeadlineFont(HEADLINE_FONT_STEP)}
+                onMouseDown={(e) => e.preventDefault()}
+                disabled={headlineFont >= HEADLINE_FONT_MAX}
+                aria-label="文字を大きく"
+                className="h-7 w-8 rounded bg-gray-100 text-base hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:hover:bg-gray-700"
+              >
+                A+
+              </button>
+            </div>
           </div>
         )}
       </div>
