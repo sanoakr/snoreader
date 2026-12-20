@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useAiStatus, useArticles, useDismiss, useExtractAction, useExtractFailed, useGenreCounts, useHeadlines, useMarkAllRead, useMarkRead, useSearchArticles, useUndismiss, useUpdateArticle } from '../../hooks/useArticles';
+import { useAiStatus, useArticles, useExtractAction, useExtractFailed, useGenreCounts, useHeadlines, useMarkAllRead, useMarkRead, useSearchArticles, useUndismiss, useUpdateArticle } from '../../hooks/useArticles';
 import { useTags, useBulkDeleteTags } from '../../hooks/useTags';
 import type { Article, ArticleFilters } from '../../types';
 import { getArticle } from '../../api/client';
@@ -175,7 +175,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
 
   const searchResults = useSearchArticles(searchQuery, { feed_id: filters.feed_id, is_saved: filters.is_saved });
   const markAllRead = useMarkAllRead();
-  const dismiss = useDismiss();
   const undismiss = useUndismiss();
   const updateArticle = useUpdateArticle();
   const { data: aiStatus } = useAiStatus();
@@ -183,15 +182,10 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const { data: tags } = useTags();
   const bulkDeleteTags = useBulkDeleteTags();
   const { data: genreCounts } = useGenreCounts();
-  // 一括操作の直後に「N 件を非表示にしました [元に戻す]」を出すための状態。
-  // Undo は「直前の操作」だけを取り消すべきなので、genre 再指定ではなく
-  // API が返した対象 ids で戻す（そのジャンルの他の非表示記事を巻き込まないため）。
-  // フィルタ変更時にクリアする（下の useEffect）
-  const [lastDismissed, setLastDismissed] = useState<{ ids: number[]; count: number } | null>(null);
 
   const selectedTag = filters.tag_id != null ? tags?.find(t => t.id === filters.tag_id) : null;
   // 一括操作ボタンの確認件数・表示名は、現在のビューの total ではなく
-  // 「そのジャンルの未読件数」（= mark-all-read / dismiss が実際に処理する件数）から取る。
+  // 「そのジャンルの未読件数」（= mark-all-read が実際に処理する件数）から取る。
   // total は is_read タブ（Unread/All/Read）次第で変わってしまい、一致しない。
   // 親を選んでいるときは子を含む合計、「その他」を選んでいるときは直下だけ。
   const flatGenreCounts = useMemo(
@@ -300,7 +294,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     listRef.current?.scrollTo(0, 0);
     pinnedArticleRef.current = null;
     setSelectedId(null);
-    setLastDismissed(null);
     setLastMarked(null);
     setMarkError(false);
   }, [filters, searchQuery, isHeadline]);
@@ -750,7 +743,7 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               <>
                 {!isHeadline && (
                 <button
-                  disabled={isSearching || dismiss.isPending || markAllRead.isPending}
+                  disabled={isSearching || markAllRead.isPending}
                   title={isSearching ? '検索中は使えません（検索の絞り込みは一括操作に反映されません）' : 'このジャンルの未読をまとめて既読にする'}
                   onClick={() => {
                     if (!confirm(`「${genreLabel}」の未読 ${genreUnreadCount} 件をまとめて既読にしますか？`)) return;
@@ -761,19 +754,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
                   まとめて既読
                 </button>
                 )}
-                <button
-                  disabled={isSearching || dismiss.isPending || markAllRead.isPending}
-                  title={isSearching ? '検索中は使えません（検索の絞り込みは一括操作に反映されません）' : 'このジャンルの未読を一覧から外す（削除はされません）'}
-                  onClick={() => {
-                    if (!confirm(`「${genreLabel}」の未読 ${genreUnreadCount} 件を非表示にしますか？\n削除はされません。「非表示にした記事」から戻せます。`)) return;
-                    dismiss.mutate({ genre: filters.genre, genre_exact: filters.genre_exact }, {
-                      onSuccess: (r) => setLastDismissed({ ids: r.ids, count: r.dismissed }),
-                    });
-                  }}
-                  className="text-xs text-gray-500 hover:text-gray-700 disabled:opacity-40"
-                >
-                  まとめて非表示
-                </button>
               </>
             )}
             {filters.dismissed && total > 0 && (
@@ -791,20 +771,6 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
               </button>
             )}
           </div>
-          {lastDismissed && (
-            <div className="px-2 py-1 flex items-center gap-2 text-xs bg-gray-100 dark:bg-gray-800 rounded">
-              <span>{lastDismissed.count} 件を非表示にしました</span>
-              <button
-                onClick={() => {
-                  undismiss.mutate({ ids: lastDismissed.ids });
-                  setLastDismissed(null);
-                }}
-                className="text-blue-500 hover:text-blue-700"
-              >
-                元に戻す
-              </button>
-            </div>
-          )}
           {/* Tag filter chips — only in Saved view. Toggles tag_id/untagged while preserving is_saved. */}
           {filters.is_saved && (
             <div className="flex flex-wrap gap-1">
