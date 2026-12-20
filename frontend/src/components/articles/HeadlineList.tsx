@@ -8,7 +8,7 @@ interface Props {
   groups: HeadlineGroup[];
   selectedId: number | null;
   onSelect: (id: number) => void;
-  /** 「既読にする」の印を付けた記事の id（末尾のボタンでまとめて既読になる） */
+  /** 「既読にする」の印を付けた記事の id（下端のボタンでまとめて既読になる） */
   checked: Set<number>;
   onToggleCheck: (id: number) => void;
   /** 話題の束の「この件を既読にする印」。対象 id（未読メンバー）に印を付ける / 外す */
@@ -61,23 +61,6 @@ const HeadlineRow = memo(function HeadlineRow({
         selected ? 'bg-blue-50 dark:bg-blue-900/20' : ''
       } ${h.is_read ? 'opacity-50' : ''}`}
     >
-      {/* 指で押せるよう、見た目（20px）より広い押下範囲をラベルに持たせる */}
-      <label
-        onClick={(e) => e.stopPropagation()}
-        // クリックでフォーカスを取らない（取ると次の Space でチェックも動いてしまう）
-        onMouseDown={(e) => e.preventDefault()}
-        className="-m-2 shrink-0 cursor-pointer p-2"
-      >
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={() => onToggleCheck(h.id)}
-          disabled={h.is_read}
-          aria-label={`既読にする: ${h.title}`}
-          title="既読にする印（末尾のボタンでまとめて既読になる）"
-          className="block h-5 w-5 accent-blue-600"
-        />
-      </label>
       <div className="flex-1 min-w-0" style={{ fontSize }}>
         <div className={`break-words leading-normal ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
           {h.title}
@@ -114,6 +97,23 @@ const HeadlineRow = memo(function HeadlineRow({
       >
         {h.is_saved ? '★' : '☆'}
       </button>
+      {/* 指で押せるよう、見た目（20px）より広い押下範囲をラベルに持たせる。★ の押下範囲と重ならないよう左は負マージンにしない */}
+      <label
+        onClick={(e) => e.stopPropagation()}
+        // クリックでフォーカスを取らない（取ると次の Space でチェックも動いてしまう）
+        onMouseDown={(e) => e.preventDefault()}
+        className="-my-2 -mr-2 shrink-0 cursor-pointer p-2"
+      >
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={() => onToggleCheck(h.id)}
+          disabled={h.is_read}
+          aria-label={`既読にする: ${h.title}`}
+          title="既読にする印（下端のボタンでまとめて既読になる）"
+          className="block h-5 w-5 accent-blue-600"
+        />
+      </label>
     </div>
   );
 });
