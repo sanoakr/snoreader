@@ -13,10 +13,16 @@ interface Props {
   onToggleCheck: (id: number) => void;
   /** 話題の束の「この件を既読にする印」。対象 id（未読メンバー）に印を付ける / 外す */
   onSetChecks: (ids: number[], on: boolean) => void;
+  /** タイトルの文字サイズ（px）。判断用の 1 行はここから少し小さくして揃える */
+  fontSize: number;
 }
 
 // これ以上のメンバーがいる束は、先頭のボタンが画面の外に出うるので末尾にも同じボタンを置く
 const LONG_STORY_MEMBERS = 3;
+
+// 判断用の 1 行はタイトルより GIST_OFFSET_PX 小さく（ただし GIST_MIN_PX 未満にはしない）
+const GIST_OFFSET_PX = 3;
+const GIST_MIN_PX = 12;
 
 // 要約の箇条書きの先頭記号（「・」「-」「*」）
 const BULLET = /^[・\-*•]\s*/;
@@ -32,6 +38,7 @@ interface RowProps {
   selected: boolean;
   checked: boolean;
   expanded: boolean;
+  fontSize: number;
   onSelect: (id: number) => void;
   onToggleCheck: (id: number) => void;
   onToggleExpand: (id: number) => void;
@@ -41,7 +48,7 @@ interface RowProps {
 // 600 行以上を並べるので、チェックや展開の切り替えで他の行まで描き直さないよう memo にする
 // （props はどれも同一性が安定している: 行ごとに変わるのは h / selected / checked / expanded だけ）
 const HeadlineRow = memo(function HeadlineRow({
-  h, selected, checked, expanded, onSelect, onToggleCheck, onToggleExpand, onToggleSave,
+  h, selected, checked, expanded, fontSize, onSelect, onToggleCheck, onToggleExpand, onToggleSave,
 }: RowProps) {
   const gist = h.gist ?? fallbackGist(h);
   const isFallback = h.gist == null && gist != null;
@@ -71,7 +78,7 @@ const HeadlineRow = memo(function HeadlineRow({
           className="block h-5 w-5 accent-blue-600"
         />
       </label>
-      <div className="flex-1 min-w-0 text-[17px]">
+      <div className="flex-1 min-w-0" style={{ fontSize }}>
         <div className={`break-words leading-normal ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
           {h.title}
           <span className="ml-1.5 text-xs font-normal text-gray-400">
@@ -81,7 +88,8 @@ const HeadlineRow = memo(function HeadlineRow({
         {gist && (
           <div
             onClick={(e) => { e.stopPropagation(); onToggleExpand(h.id); }}
-            className={`mt-0.5 text-sm leading-snug break-words ${
+            style={{ fontSize: Math.max(GIST_MIN_PX, fontSize - GIST_OFFSET_PX) }}
+            className={`mt-0.5 leading-snug break-words ${
               isFallback ? 'italic text-gray-400 dark:text-gray-500' : 'text-gray-600 dark:text-gray-300'
             }`}
             title="タップで要約全体を開閉"
@@ -114,7 +122,7 @@ const HeadlineRow = memo(function HeadlineRow({
  * 見出しスキャン表示。ジャンル別に、1 記事 1 行（タイトル + 判断用の 1 行）で並べる。
  * 同じ話題の記事は束ねて字下げで並べるが、畳まない（全員のタイトルと 1 行を出したまま）
  */
-export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCheck, onSetChecks }: Props) {
+export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCheck, onSetChecks, fontSize }: Props) {
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set());
   const toggleExpand = useCallback((id: number) => {
     setExpanded(prev => {
@@ -138,6 +146,7 @@ export function HeadlineList({ groups, selectedId, onSelect, checked, onToggleCh
       selected={h.id === selectedId}
       checked={checked.has(h.id)}
       expanded={expanded.has(h.id)}
+      fontSize={fontSize}
       onSelect={onSelect}
       onToggleCheck={onToggleCheck}
       onToggleExpand={toggleExpand}
