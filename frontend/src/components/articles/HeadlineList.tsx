@@ -61,6 +61,16 @@ const HeadlineRow = memo(function HeadlineRow({
         selected ? 'bg-blue-50 dark:bg-blue-900/20' : ''
       } ${h.is_read ? 'opacity-50' : ''}`}
     >
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSave(h.id, !h.is_saved);
+        }}
+        className={`shrink-0 leading-none -my-2 -ml-2 p-2 ${h.is_saved ? 'text-yellow-500' : 'text-gray-300 hover:text-yellow-400'}`}
+        title={h.is_saved ? 'Unsave' : 'Save'}
+      >
+        {h.is_saved ? '★' : '☆'}
+      </button>
       <div className="flex-1 min-w-0" style={{ fontSize }}>
         <div className={`break-words leading-normal ${h.is_read ? '' : 'font-semibold text-gray-900 dark:text-gray-100'}`}>
           {h.title}
@@ -87,17 +97,7 @@ const HeadlineRow = memo(function HeadlineRow({
           </div>
         )}
       </div>
-      <button
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleSave(h.id, !h.is_saved);
-        }}
-        className={`shrink-0 leading-none ${h.is_saved ? 'text-yellow-500' : 'text-gray-300 hover:text-yellow-400'}`}
-        title={h.is_saved ? 'Unsave' : 'Save'}
-      >
-        {h.is_saved ? '★' : '☆'}
-      </button>
-      {/* 指で押せるよう、見た目（20px）より広い押下範囲をラベルに持たせる。★ の押下範囲と重ならないよう左は負マージンにしない */}
+      {/* 指で押せるよう、見た目（20px）より広い押下範囲をラベルに持たせる */}
       <label
         onClick={(e) => e.stopPropagation()}
         // クリックでフォーカスを取らない（取ると次の Space でチェックも動いてしまう）
