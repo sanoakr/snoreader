@@ -543,14 +543,17 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const markHeadlinesRead = useCallback((ids: number[]) => {
     if (ids.length === 0 || markRead.isPending) return;
     setMarkError(false);
+    // 押した時点で既読になっていた行（印はなく、グレーで残っているもの）も一緒に隠す。
+    // Undo の対象は今回既読にした r.ids だけで、もとから既読だった行は戻さない
+    const alreadyRead = headlineAll.filter(h => h.is_read).map(h => h.id);
     markRead.mutate({ ids, isRead: true }, {
       onSuccess: (r) => {
         setLastMarked({ ids: r.ids });
-        setHiddenIds(prev => new Set([...prev, ...r.ids]));
+        setHiddenIds(prev => new Set([...prev, ...alreadyRead, ...r.ids]));
       },
       onError: () => setMarkError(true),
     });
-  }, [markRead]);
+  }, [markRead, headlineAll]);
 
   const undoMarkRead = useCallback(() => {
     if (!lastMarked || markRead.isPending) return;
