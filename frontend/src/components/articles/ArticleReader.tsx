@@ -96,6 +96,18 @@ import { useAddTag, useRemoveTag, useTags } from '../../hooks/useTags';
 import { ArticleChatPanel } from './ArticleChatPanel';
 import type { TagSuggestion } from '../../types';
 
+// 本文の文字サイズ（px）。端末ごとに変えられるよう localStorage に持つ
+const BODY_FONT_KEY = 'snoreader_reader_font_px';
+const BODY_FONT_DEFAULT = 16;
+const BODY_FONT_MIN = 12;
+const BODY_FONT_MAX = 30;
+const BODY_FONT_STEP = 1;
+
+function loadBodyFont(): number {
+  const n = Number(localStorage.getItem(BODY_FONT_KEY));
+  return Number.isFinite(n) && n >= BODY_FONT_MIN && n <= BODY_FONT_MAX ? n : BODY_FONT_DEFAULT;
+}
+
 interface Props {
   articleId: number;
   tagLang: 'en' | 'ja';
@@ -112,6 +124,14 @@ interface Props {
 
 export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, aiAvailable, onPrev, onNext, onSelect, scrollRef, spaceScroll = true, onBack }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [bodyFont, setBodyFont] = useState<number>(loadBodyFont);
+  const changeBodyFont = (delta: number) => {
+    setBodyFont(prev => {
+      const next = Math.min(BODY_FONT_MAX, Math.max(BODY_FONT_MIN, prev + delta));
+      localStorage.setItem(BODY_FONT_KEY, String(next));
+      return next;
+    });
+  };
   const touchStartX = useRef(0);
   const touchStartY = useRef(0);
   // ピンチ（2 本指）操作を含むジェスチャは前後記事ナビゲーションにしない
@@ -401,6 +421,27 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
             >
               {article.is_read ? '○ Unread' : '● Read'}
             </button>
+            {/* 本文の文字サイズ（この端末だけに保存。一覧の見出しの A−/A+ とは別） */}
+            <div className="ml-auto flex items-center gap-1" title={`本文の文字サイズ ${bodyFont}px（この端末だけに保存）`}>
+              <button
+                type="button"
+                onClick={() => changeBodyFont(-BODY_FONT_STEP)}
+                disabled={bodyFont <= BODY_FONT_MIN}
+                aria-label="本文の文字を小さく"
+                className="h-7 w-8 rounded bg-gray-100 text-xs text-gray-700 hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+              >
+                A−
+              </button>
+              <button
+                type="button"
+                onClick={() => changeBodyFont(BODY_FONT_STEP)}
+                disabled={bodyFont >= BODY_FONT_MAX}
+                aria-label="本文の文字を大きく"
+                className="h-7 w-8 rounded bg-gray-100 text-base text-gray-700 hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-200 dark:hover:bg-gray-700"
+              >
+                A+
+              </button>
+            </div>
           </div>
 
           {/* Tags — only shown for saved articles */}
@@ -574,6 +615,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
         ) : sanitizedContent ? (
           <div
             className="prose dark:prose-invert max-w-none [&_a]:target-blank"
+            style={{ fontSize: bodyFont }}
             onClick={handleContentClick}
             ref={(el) => {
               if (!el) return;
@@ -604,7 +646,7 @@ export const ArticleReader = memo(function ArticleReader({ articleId, tagLang, a
             dangerouslySetInnerHTML={{ __html: sanitizedContent }}
           />
         ) : (
-          <div className="text-gray-600 dark:text-gray-400 leading-relaxed whitespace-pre-wrap">
+          <div style={{ fontSize: bodyFont }} className="text-gray-600 dark:text-gray-400 leading-relaxed whitespace-pre-wrap">
             {article.summary || 'No content available.'}
           </div>
         )}
