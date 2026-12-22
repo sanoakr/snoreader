@@ -232,9 +232,23 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
 
   const headlines = useHeadlines(filters, isHeadline);
   // ジャンルの並びは見出しと同時に取得した時点のもので固定する（useHeadlines 参照）
+  // 下端のボタンで既読にした記事は一覧から隠す（グレーのまま残さない）。
+  // 既読化はキャッシュを書き換えるだけ（取り直さない）なので、一覧を取り直し始めたら捨てる:
+  // 取り直した結果にはサーバの状態がそのまま出る。Undo で未読に戻した記事は隠しから外す
+  const [hiddenIds, setHiddenIds] = useState<Set<number>>(() => new Set());
+  const [prevFetching, setPrevFetching] = useState(false);
+  if (headlines.isFetching !== prevFetching) {
+    // 描画中の state 調整（effect で set しない）
+    setPrevFetching(headlines.isFetching);
+    if (headlines.isFetching) setHiddenIds(new Set());
+  }
+  const headlineItems = useMemo(
+    () => (headlines.data?.items ?? []).filter(h => !hiddenIds.has(h.id)),
+    [headlines.data, hiddenIds],
+  );
   const headlineGroups = useMemo(
-    () => groupHeadlines(headlines.data?.items ?? [], headlines.data?.genreTree),
-    [headlines.data],
+    () => groupHeadlines(headlineItems, headlines.data?.genreTree),
+    [headlineItems, headlines.data?.genreTree],
   );
   const headlineAll = useMemo(() => flattenEntries(headlineGroups), [headlineGroups]);
   const headlineUnread = headlineAll.filter(h => !h.is_read).length;
@@ -530,7 +544,10 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
     if (ids.length === 0 || markRead.isPending) return;
     setMarkError(false);
     markRead.mutate({ ids, isRead: true }, {
-      onSuccess: (r) => setLastMarked({ ids: r.ids }),
+      onSuccess: (r) => {
+        setLastMarked({ ids: r.ids });
+        setHiddenIds(prev => new Set([...prev, ...r.ids]));
+      },
       onError: () => setMarkError(true),
     });
   }, [markRead]);
@@ -538,6 +555,11 @@ export function ArticleList({ filters, onFilterChange, tagLang, onTotalChange }:
   const undoMarkRead = useCallback(() => {
     if (!lastMarked || markRead.isPending) return;
     markRead.mutate({ ids: lastMarked.ids, isRead: false });
+    setHiddenIds(prev => {
+      const next = new Set(prev);
+      for (const id of lastMarked.ids) next.delete(id);
+      return next;
+    });
     setLastMarked(null);
   }, [lastMarked, markRead]);
 
