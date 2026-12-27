@@ -115,7 +115,19 @@ export function GenreManagerModal({ onNavigateToOther, onClose, filters, onFilte
         )}
         <button
           onClick={() => {
-            if (!confirm(`ジャンル「${g.label_ja}」を削除しますか？\n所属タグの割り当ても消え、記事は再分類されます。`)) return;
+            // 子ジャンルも連鎖で消えるので、そのルールも含めて失われるタグを示す
+            const removed = (genres ?? []).filter((x) => x.id === g.id || x.parent_id === g.id);
+            const lostTags = removed.flatMap((x) => [...x.rules, ...x.generic_rules].map((r) => r.tag));
+            const childLabels = removed.filter((x) => x.id !== g.id).map((x) => x.label_ja);
+            const lines = [`ジャンル「${g.label_ja}」を削除しますか？`];
+            if (childLabels.length > 0) lines.push(`子ジャンルも削除されます: ${childLabels.join('、')}`);
+            if (lostTags.length > 0) {
+              lines.push(
+                `次の ${lostTags.length} 個のタグの割り当てが消えます: ${lostTags.join(', ')}`,
+                'ほかに手がかりのない記事は「その他」に落ちます。残したいタグは、先に別のジャンルへ割り当ててください。',
+              );
+            }
+            if (!confirm(lines.join('\n\n'))) return;
             deleteGenre.mutate(g.id, {
               onSuccess: (res) => {
                 setLastReclassified(res.reclassified);
