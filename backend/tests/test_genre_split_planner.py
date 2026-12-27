@@ -515,3 +515,43 @@ def test_promote_free_tags_splits_a_childless_top_level_genre() -> None:
     assert proposal.projected_max <= 50
     assert {c.key for c in proposal.children} == {"politics_conflict"}
     assert all(c.estimated_unread > 0 for c in proposal.children)
+
+
+def test_promote_on_other_skips_a_tag_whose_key_is_already_a_genre() -> None:
+    """既存ジャンルと同名のタグが最多でも、残りの候補で提案を作る。
+
+    本番で実際に起きた: ルールを失った ai タグが other の最多タグになり、キーが
+    既存の親ジャンル ai と衝突して提案が丸ごと消えていた。
+    """
+    from app.services.genre_split_planner import plan_splits
+
+    rules = _rules({"llm": "ai"})
+    articles = [(i, ["ai"]) for i in range(30)] + [(100 + i, ["google"]) for i in range(30)]
+
+    (proposal,) = plan_splits(articles, rules, limit=50)
+    assert [c.key for c in proposal.children] == ["google"]
+    assert proposal.projected_target == 30
+
+
+def test_promote_on_other_accepts_an_improvement_that_stays_over_the_limit() -> None:
+    """other は雑多なタグの集まりなので、上限以下まで減らなくても改善なら提案する。"""
+    from app.services.genre_split_planner import plan_splits
+
+    rules = _rules({"python": "dev"})
+    articles = [(i, ["google"]) for i in range(20)] + [
+        (100 + i, [f"rare-{i}"]) for i in range(80)
+    ]
+
+    (proposal,) = plan_splits(articles, rules, limit=50)
+    assert proposal.genre_key == "other"
+    assert (proposal.before, proposal.projected_target, proposal.projected_max) == (100, 80, 80)
+
+
+def test_promote_on_other_rejects_merely_renaming_the_bucket() -> None:
+    """全件が 1 つの新ジャンルへ移るだけの案は改善ではないので出さない。"""
+    from app.services.genre_split_planner import plan_splits
+
+    rules = _rules({"python": "dev"})
+    articles = [(i, ["google"]) for i in range(60)]
+
+    assert plan_splits(articles, rules, limit=50) == []

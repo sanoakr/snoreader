@@ -319,7 +319,6 @@ def _plan_promote_free_tags(
     ruled = set(rules.tag_to_genre) | set(rules.generic_to_genre)
     counts = Counter(t for _aid, tags in mine for t in tags if t not in ruled)
     candidates = [(t, c) for t, c in counts.most_common() if c >= _MIN_CHILD_ARTICLES]
-    candidates = candidates[:_MAX_NEW_CHILDREN]
     if not candidates:
         return None
 
@@ -329,16 +328,22 @@ def _plan_promote_free_tags(
     keys: list[str] = []
     seen_keys: set[str] = set()
     for tag, _c in candidates:
+        if len(keys) >= _MAX_NEW_CHILDREN:
+            break
         # other 由来のトップレベルは接頭辞を持たないが、キー自体はやはり
         # ジャンルキーとして正規化する。"node.js" や "c++" のような記号入りの
         # タグをそのままキーにすると不正なキーになる（#9）
         key = _slugify(tag) if is_other else _sibling_key(parent_key, tag)
-        # 既存キーと衝突、この提案内での重複はいずれも作れない
+        # 既存キーと衝突、この提案内での重複はいずれも作れない。案ごと捨てずに
+        # そのタグだけ飛ばす——捨てると、既存ジャンルと同名のタグ（本番では ai）が
+        # 1 つ混ざるだけで other の提案が永久に出なくなる
         if key == genre_key or key in rules.priority or key in seen_keys:
-            return None
+            continue
         seen_keys.add(key)
         keys.append(key)
         tag_moves[tag] = key
+    if not keys:
+        return None
 
     # other 由来の新トップレベルは既定の priority とし、既存ジャンルを侵さない。
     # 兄弟のときは親と同じ priority（既存のサブジャンルと同じ作法）
@@ -366,14 +371,19 @@ def _plan_promote_free_tags(
     )
     children = tuple(
         ProposedChild(key=key, label_ja=tag, tags=(tag,), estimated_unread=projected[key])
-        for key, (tag, _c) in zip(keys, candidates)
+        for tag, key in tag_moves.items()
     )
     if any(c.estimated_unread == 0 for c in children):
         return None  # キーの辞書順で負けている案
-    if projected[genre_key] > limit:
-        return None
     projected_max = _affected_max(current, projected, genre_key)
-    if projected_max > limit:
+    if is_other:
+        # other は雑多な低頻度タグの集まりで、数個の昇格では上限以下にならないことが
+        # 多い（実測 183 件）。上限以下を要求すると膨れるほど提案が出なくなるので、
+        # demote_generic と同じく影響先の最大値の厳密な改善だけを求める
+        before_max = max(current[k] for k in _affected_keys(current, projected, genre_key))
+        if projected_max >= before_max:
+            return None
+    elif projected[genre_key] > limit or projected_max > limit:
         return None
     return SplitProposal(
         genre_key=genre_key,
